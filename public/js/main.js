@@ -1,5 +1,5 @@
 // Revline main loop: ties sensors, drivetrain, audio and the HUD together.
-import { PRESETS, presetById, Drivetrain, demoStep, MODES } from './engine.js';
+import { PRESETS, presetById, Drivetrain, demoStep, demoStepStroller, STROLLER_SCALE, MODES } from './engine.js';
 import { EngineAudio } from './audio.js';
 import { Sensors } from './sensors.js';
 
@@ -63,13 +63,33 @@ presetSel.addEventListener('change', () => {
 });
 $('engineName').textContent = state.preset.name;
 
-document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('click', () => {
-  state.mode = b.dataset.mode;
-  drive.setMode(state.mode);
+const isStroller = () => state.mode === 'kinderwagen';
+function applyMode() {
+  // Kinderwagen uses the Comfort shift logic on a stroller-scaled speed.
+  drive.setMode(isStroller() ? 'comfort' : state.mode);
   audio.setSport(state.mode === 'sport');
+  sensors.stroller = isStroller();
+  document.body.classList.toggle('kinderwagen', isStroller());
+}
+document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('click', () => {
+  const wasStroller = isStroller();
+  state.mode = b.dataset.mode;
+  applyMode();
+  if (wasStroller !== isStroller()) {
+    // Don't carry 60 km/h into stroller mode or a stroller push into car mode.
+    state.demoSpeed = 0;
+    state.speed = 0;
+    state.throttle = 0;
+    sensors.accelSpeed = 0;
+    sensors.fusedSpeed = 0;
+    drive.gear = 1;
+  }
   store.set('mode', state.mode);
   setSeg('modeSeg', 'mode', state.mode);
 }));
+if (!['comfort', 'sport', 'kinderwagen'].includes(state.mode)) state.mode = 'comfort';
+setSeg('modeSeg', 'mode', state.mode);
+applyMode();
 
 document.querySelectorAll('#sensorSeg button').forEach((b) => b.addEventListener('click', async () => {
   state.sensor = b.dataset.sensor;
@@ -403,7 +423,9 @@ let hudTimer = 0;
 function computeInputs(dt) {
   // demo physics always integrates so switching back is smooth
   const pedalThr = state.pedal ? 1 : 0;
-  state.demoSpeed = demoStep(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt, state.preset);
+  state.demoSpeed = isStroller()
+    ? demoStepStroller(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt)
+    : demoStep(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt, state.preset);
 
   if (state.sensor === 'demo') {
     state.speed = state.demoSpeed;
@@ -441,7 +463,9 @@ function frame(now) {
   computeInputs(dt, now);
 
   const longA = state.sensor === 'demo' ? (state.brake ? -4 : 0) : sensors.longAccel;
-  const rpm = drive.update(dt, state.speed, state.throttle, state.running, longA);
+  // Kinderwagen: map real stroller speed (0-9 km/h) onto the virtual car drivetrain.
+  const driveSpeed = isStroller() ? state.speed * STROLLER_SCALE : state.speed;
+  const rpm = drive.update(dt, driveSpeed, state.throttle, state.running, longA);
   for (const ev of drive.takeEvents()) {
     if (ev === 'upshift') audio.shiftBark(true, false);
     else if (ev === 'downshift') audio.shiftBark(false, false);
@@ -455,7 +479,7 @@ function frame(now) {
   if (hudTimer > 0.08) {
     hudTimer = 0;
     const shown = state.units === 'mph' ? state.speed * 0.621371 : state.speed;
-    $('speed').textContent = String(Math.round(shown));
+    $('speed').textContent = isStroller() ? shown.toFixed(1) : String(Math.round(shown));
     $('gear').textContent = !state.running ? 'N' : (state.preset.singleSpeed ? 'D' : String(drive.gear));
     const thrPct = Math.round(state.throttle * 100);
     $('throttleBar').style.width = thrPct + '%';
@@ -466,7 +490,7 @@ function frame(now) {
     const bar = $('gBar');
     if (gp >= 0) { bar.style.left = '50%'; bar.style.width = (gp * 50) + '%'; }
     else { bar.style.left = (50 + gp * 50) + '%'; bar.style.width = (-gp * 50) + '%'; }
-    $('modeLabel').textContent = state.mode === 'sport' ? 'SPORT' : 'COMFORT';
+    $('modeLabel').textContent = isStroller() ? 'KINDERWAGEN' : (state.mode === 'sport' ? 'SPORT' : 'COMFORT');
   }
   requestAnimationFrame(frame);
 }

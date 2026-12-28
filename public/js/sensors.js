@@ -50,6 +50,18 @@ export function computeCruiseLoad(speedKmh) {
  * - Steady cruise (-0.22 <= aLong <= 0.18): quiet realistic cruiseLoad
  * - Accelerating (aLong > 0.18): smooth ramp up to 1.0 around ~3.4 m/s^2 (~0.35 g)
  */
+/** Kinderwagen: gentle stroller pushes (~0.15-1.2 m/s^2) map to lively throttle load. */
+export function computeStrollerLoad(aLong, speedKmh) {
+  const cruise = speedKmh < 0.4 ? 0 : 0.10;
+  if (aLong < -0.08) return 0;
+  if (aLong <= 0.06) {
+    if (aLong < 0) return cruise * (1 + aLong / 0.08);
+    return cruise;
+  }
+  const drive = clamp((aLong - 0.06) / 1.0, 0, 1);
+  return clamp(cruise + Math.pow(drive, 0.65) * (1 - cruise), 0, 1);
+}
+
 export function computeTargetLoad(aLong, speedKmh) {
   const cruise = computeCruiseLoad(speedKmh);
   if (aLong < -0.22) return 0;
@@ -92,6 +104,7 @@ export class Sensors {
 
     this.fusedSpeed = 0;     // km/h complementary GPS + accel speed
     this.accelSpeed = 0;     // km/h accel-only integrated speed
+    this.stroller = false;   // Kinderwagen mode: walking-speed sensitivity
     this.load = 0;           // 0..1 smoothed engine load (fast attack, fast release)
     this.targetLoad = 0;
 
@@ -183,7 +196,7 @@ export class Sensors {
           reject('frozen');
           return;
         }
-        const noise = Math.max(3, (acc || 10) * 0.5);
+        const noise = this.stroller ? Math.max(0.8, (acc || 10) * 0.12) : Math.max(3, (acc || 10) * 0.5);
         if (d < noise && this.gpsSpeed < 4) speed = 0;
         else speed = d / dt;
       }
@@ -474,23 +487,25 @@ export class Sensors {
     this.filteredLong += (unbiased - this.filteredLong) * alphaLpf;
 
     // Deadzone (~0.20 m/s^2) so noise around 0 maps cleanly to 0
-    this.longAccel = applyDeadzone(this.filteredLong, 0.20);
+    this.longAccel = applyDeadzone(this.filteredLong, this.stroller ? 0.07 : 0.20);
 
     // Accel-only velocity integration (used when mode === 'accel' or no GPS lock).
     // Give lively RPM climb through the gears on positive accel and clean downshift sweeps on braking;
     // only bleed gently when coasting near zero accel so decay never fights active acceleration.
-    const gain = this.longAccel > 0 ? 1.45 : 1.25;
+    // Stroller pushes are short and gentle: integrate close to true speed (no car-style boost).
+    const gain = this.stroller ? (this.longAccel > 0 ? 1.0 : 1.0) : (this.longAccel > 0 ? 1.45 : 1.25);
     let v = this.accelSpeed / 3.6 + this.longAccel * gain * dt;
     if (this.tunnel) {
       // dead-reckoning owns speed in tunnels
     } else if (gpsFresh) {
       v += ((this.gpsSpeed / 3.6) - v) * (1 - Math.exp(-dt / 2.2));
-    } else if (Math.abs(this.longAccel) < 0.05) {
+    } else if (Math.abs(this.longAccel) < (this.stroller ? 0.03 : 0.05)) {
       // Gentle coasting decay only when neither accelerating nor braking
-      v *= Math.exp(-dt / 8.0);
-      if (v < 1.4) { v *= Math.exp(-dt / 0.35); if (v < 0.15) v = 0; }
+      v *= Math.exp(-dt / (this.stroller ? 5.0 : 8.0));
+      const settle = this.stroller ? 0.3 : 1.4; // m/s
+      if (v < settle) { v *= Math.exp(-dt / 0.35); if (v < (this.stroller ? 0.04 : 0.15)) v = 0; }
     }
-    this.accelSpeed = clamp(v, 0, 70) * 3.6;
+    this.accelSpeed = clamp(v, 0, this.stroller ? 3.2 : 70) * 3.6; // stroller cap ~11.5 km/h
   }
 
   gravityUnit() {
@@ -598,14 +613,14 @@ export class Sensors {
         const tau = blending ? 0.7 : 0.22;
         const alphaS = 1 - Math.exp(-dt / tau);
         speedKmh = this.fusedSpeed + (this.gpsSpeed - this.fusedSpeed) * alphaS;
-        if (this.gpsSpeed < 1 && speedKmh < 1) speedKmh = 0;
+        if (this.gpsSpeed < (this.stroller ? 0.5 : 1) && speedKmh < (this.stroller ? 0.5 : 1)) speedKmh = 0;
         source = blending ? 'GPS re-acquired' : 'GPS';
       } else {
         speedKmh = this.fusedSpeed; // never had GPS yet or waiting: hold, don't slam to 0
         if (!this.hadGoodFix) speedKmh = 0;
         source = 'GPS (no fix)';
       }
-      aLongForLoad = (gpsFresh || blending) ? applyDeadzone(this.gpsAccel, 0.22) : 0;
+      aLongForLoad = (gpsFresh || blending) ? (this.stroller ? applyDeadzone(this.gpsAccel, 0.08) : applyDeadzone(this.gpsAccel, 0.22)) : 0;
     } else if (mode === 'accel') {
       if (motionFresh) {
         speedKmh = this.accelSpeed;
@@ -613,7 +628,7 @@ export class Sensors {
         source = 'Accelerometer';
       } else if (gpsFresh) {
         speedKmh = this.gpsSpeed;
-        aLongForLoad = applyDeadzone(this.gpsAccel, 0.22);
+        aLongForLoad = (this.stroller ? applyDeadzone(this.gpsAccel, 0.08) : applyDeadzone(this.gpsAccel, 0.22));
         source = 'Accel (enable motion)';
       } else {
         speedKmh = 0;
@@ -634,9 +649,10 @@ export class Sensors {
           // after a tunnel allow a wider band but still limit sudden jumps
           vFused = clamp(vFused, Math.max(0, vGps - 8), vGps + 8);
         }
-        if (this.gpsSpeed < 1.5 && Math.abs(this.longAccel) < 0.25) {
+        const stopBelow = this.stroller ? 0.5 : 1.5;
+        if (this.gpsSpeed < stopBelow && Math.abs(this.longAccel) < (this.stroller ? 0.1 : 0.25)) {
           vFused *= Math.exp(-dt / 0.15);
-          if (vFused < 0.2) vFused = 0;
+          if (vFused < (this.stroller ? 0.06 : 0.2)) vFused = 0;
         }
         speedKmh = Math.max(0, vFused * 3.6);
         aLongForLoad = this.longAccel;
@@ -644,7 +660,7 @@ export class Sensors {
       } else if (gpsFresh || blending) {
         const alphaS = 1 - Math.exp(-dt / (blending ? 0.7 : 0.22));
         speedKmh = this.fusedSpeed + (this.gpsSpeed - this.fusedSpeed) * alphaS;
-        aLongForLoad = applyDeadzone(this.gpsAccel, 0.22);
+        aLongForLoad = (this.stroller ? applyDeadzone(this.gpsAccel, 0.08) : applyDeadzone(this.gpsAccel, 0.22));
         source = blending ? 'GPS re-acquired' : 'GPS';
       } else if (motionFresh) {
         speedKmh = this.accelSpeed;
@@ -660,7 +676,7 @@ export class Sensors {
     this.fusedSpeed = speedKmh;
     if (this.tunnel) this.drSpeed = speedKmh;
 
-    const target = computeTargetLoad(aLongForLoad, speedKmh);
+    const target = this.stroller ? computeStrollerLoad(aLongForLoad, speedKmh) : computeTargetLoad(aLongForLoad, speedKmh);
     this.targetLoad = target;
     let tau;
     if (target > this.load) {

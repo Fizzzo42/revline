@@ -1,5 +1,5 @@
 // Revline offline cache: the app is fully static and synthesizes audio locally.
-const CACHE = 'revline-v6';
+const CACHE = 'revline-v7';
 const ASSETS = ['./', 'index.html', 'styles.css', 'js/main.js', 'js/engine.js', 'js/audio.js', 'js/sensors.js', 'favicon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));

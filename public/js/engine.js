@@ -74,7 +74,40 @@ export const PRESETS = [
     intake: 0.35, exhaustNoise: 0.05, turbo: 0.6, pops: 0, popTone: 400,
     turbine: true,
   },
+  {
+    id: 'mofa', name: '50cc Mofa', tag: 'Buzzy 2-stroke moped',
+    cylinders: 1, firingPerRev: 1, idle: 1500, redline: 8500, limiter: 8800,
+    gears: [3.2, 2.1, 1.5, 1.15, 0.92], finalDrive: 3.6,
+    wave: { half: 0.05, amps: [1.0, 0.85, 0.75, 0.62, 0.55, 0.45, 0.38, 0.32, 0.26, 0.2, 0.16, 0.12, 0.09] },
+    lope: 0, sub: 0.18, drive: 3.6, bright: 1.35,
+    formants: [[420, 1.2, 3.5], [1650, 2.2, 4.5], [3300, 2.6, 3.2]],
+    intake: 0.30, exhaustNoise: 0.34, turbo: 0, pops: 0.9, popTone: 360,
+    buzz: 0.55, twoStroke: true, shiftTime: 0.12,
+  },
+  {
+    id: 'tractor', name: 'Turbo Tractor', tag: 'Chuggy farm diesel',
+    cylinders: 3, firingPerRev: 1.5, idle: 520, redline: 2800, limiter: 2950,
+    gears: [3.4, 2.3, 1.65, 1.22, 0.95, 0.78], finalDrive: 4.2,
+    wave: { half: 0.3, amps: [1.0, 0.8, 0.62, 0.5, 0.42, 0.3, 0.26, 0.18, 0.14, 0.1] },
+    lope: 0.4, sub: 0.7, drive: 3.0, bright: 0.5,
+    formants: [[70, 1.0, 6], [240, 1.8, 4.5], [900, 2.4, 2.6]],
+    intake: 0.22, exhaustNoise: 0.42, turbo: 1, pops: 0.25, popTone: 90,
+    diesel: true, shiftTime: 0.3,
+  },
+  {
+    id: 'steam', name: 'Steam Express', tag: 'Chugga-chugga choo-choo',
+    cylinders: 2, firingPerRev: 2, idle: 300, redline: 3600, limiter: 3800,
+    gears: [2.6, 1.9, 1.45, 1.12, 0.9], finalDrive: 3.2,
+    wave: { half: 0, amps: [0.8, 0.5, 0.3, 0.2, 0.12, 0.08] },
+    lope: 0, sub: 0.4, drive: 1.6, bright: 0.7,
+    formants: [[180, 1.0, 3], [700, 1.6, 3]],
+    intake: 0.1, exhaustNoise: 0.5, turbo: 0, pops: 0, popTone: 200,
+    steam: true, shiftTime: 0.2,
+  },
 ];
+
+/** Kinderwagen mode: real stroller speed (km/h) is multiplied by this before the virtual drivetrain. */
+export const STROLLER_SCALE = 13.2;
 
 export function presetById(id) {
   return PRESETS.find((p) => p.id === id) || PRESETS[0];
@@ -319,6 +352,17 @@ function ease(k) { return k * k * (3 - 2 * k); }
 function performanceNow() { return typeof performance !== 'undefined' ? performance.now() : Date.now(); }
 
 /** Simple longitudinal vehicle model for Demo / Pedal mode. Returns new speed km/h. */
+/** Kinderwagen demo physics: gentle push up to ~8.5 km/h, soft stroller braking. */
+export function demoStepStroller(speedKmh, throttle, brake, dt) {
+  const v = speedKmh / 3.6;
+  const accel = throttle * 0.95 * (1 - Math.min(0.9, v / 2.45)) - brake * 1.5;
+  const drag = 0.04 + (throttle < 0.02 ? 0.16 : 0);
+  let nv = v + (accel - (v > 0.02 ? drag : 0)) * dt;
+  if (nv < 0) nv = 0;
+  if (throttle < 0.01 && brake < 0.01 && nv < 0.05) nv = 0;
+  return nv * 3.6;
+}
+
 export function demoStep(speedKmh, throttle, brake, dt, preset) {
   const v = speedKmh / 3.6;
   const power = preset && preset.id === 'muscle-v8' ? 1.05 : 1;

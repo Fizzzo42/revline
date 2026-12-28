@@ -1,7 +1,8 @@
 // Automated physics & sensor-fusion simulation suite for Revline.
 import assert from 'node:assert/strict';
 import { Sensors } from '../public/js/sensors.js';
-import { Drivetrain, presetById, demoStep } from '../public/js/engine.js';
+import { Drivetrain, presetById, demoStep, demoStepStroller, STROLLER_SCALE, PRESETS } from '../public/js/engine.js';
+import { computeStrollerLoad } from '../public/js/sensors.js';
 import { computeAudioParams } from '../public/js/audio.js';
 
 const v8 = presetById('muscle-v8');
@@ -607,3 +608,92 @@ console.log('ALL SOUND-DESIGN & GEARBOX TESTS PASSED');
   }
 }
 console.log('ALL CITY-DRIVING GEARBOX TESTS PASSED');
+
+// ---------------- Kinderwagen mode ----------------
+{
+  const dt = 1 / 60;
+  const summary = {};
+  for (const id of ['muscle-v8', 'v12', 'mofa', 'tractor', 'steam']) {
+    const d = new Drivetrain(presetById(id), 'comfort');
+    d.running = true;
+    const seq = [1];
+    const upAt = [];
+    let reversals = 0, lastDir = 0;
+    const note = () => {
+      if (d.gear !== seq[seq.length - 1]) {
+        const dir = Math.sign(d.gear - seq[seq.length - 1]);
+        if (lastDir && dir !== lastDir) reversals++;
+        lastDir = dir;
+        seq.push(d.gear);
+      }
+    };
+    // gentle stroller push 0 -> 5.5 km/h over 8 s, hold 4 s, slow to stop over 6 s
+    for (let i = 0; i < 60 * 18; i++) {
+      const t = i * dt;
+      let v, thr, a = 0;
+      if (t < 8) { v = 5.5 * t / 8; thr = 0.35; a = 5.5 / 8 / 3.6; }
+      else if (t < 12) { v = 5.5; thr = 0.1; }
+      else { v = Math.max(0, 5.5 * (1 - (t - 12) / 6)); thr = 0; a = -5.5 / 6 / 3.6; }
+      const before = d.gear;
+      d.update(dt, v * STROLLER_SCALE, thr, true, a);
+      for (const ev of d.takeEvents()) if (ev === 'upshift') upAt.push(+v.toFixed(2));
+      note();
+      if (t > 17.5 && d.gear !== 1 && v < 0.3) { /* checked below */ }
+    }
+    summary[id] = { seq: seq.join(''), upAt, reversals, endGear: d.gear };
+    assert.ok(seq.includes(2) && seq.includes(3) && seq.includes(4), 'K: ' + id + ' climbs 1->2->3->4 by 5.5 km/h: ' + seq.join(''));
+    assert.ok(reversals <= 1, 'K: ' + id + ' no gear hunting (only the turnaround when slowing): ' + seq.join(''));
+    assert.equal(d.gear, 1, 'K: ' + id + ' downshifts back to 1st when stopping');
+    if (id === 'muscle-v8') {
+      assert.ok(Math.abs(upAt[0] - 1.4) < 0.3 && Math.abs(upAt[1] - 2.6) < 0.3 && Math.abs(upAt[2] - 4.0) < 0.35, 'K: stroller shift points ~1.4/2.6/4.0: ' + upAt);
+    }
+  }
+  console.log('K) Kinderwagen push 0->5.5 km/h:', summary);
+
+  // Demo pedal in Kinderwagen stays at stroller speeds
+  {
+    let v = 0, maxV = 0;
+    const d = new Drivetrain(v8, 'comfort'); d.running = true;
+    const gears = new Set();
+    for (let i = 0; i < 60 * 12; i++) {
+      v = demoStepStroller(v, 1, 0, dt);
+      maxV = Math.max(maxV, v);
+      d.update(dt, v * STROLLER_SCALE, 1, true, 0);
+      d.takeEvents();
+      gears.add(d.gear);
+    }
+    console.log('K) Kinderwagen demo top speed:', maxV.toFixed(1), 'km/h, gears', [...gears].join(''));
+    assert.ok(maxV < 10 && maxV > 6, 'K: demo stroller speed tops out below 10 km/h: ' + maxV);
+    assert.ok(gears.size >= 2, 'K: demo stroller shifts gears');
+  }
+
+  // Accel-only Kinderwagen: gentle 0.8 m/s^2 stroller push
+  {
+    const s = new Sensors();
+    s.stroller = true;
+    s.motion.state = 'on';
+    const d = new Drivetrain(v8, 'comfort'); d.running = true;
+    let tMs = 20_000_000;
+    const gears = new Set();
+    let maxLoad = 0, maxSpeed = 0;
+    for (let i = 0; i < 60 * 12; i++) {
+      const t = i * dt;
+      const aFwd = t < 2.5 ? 0.8 : (t < 6 ? 0 : (t < 8.5 ? -0.7 : 0));
+      const now = tMs + Math.round(t * 1000);
+      s.handleMotion({ acceleration: { x: 0, y: 0, z: -aFwd }, accelerationIncludingGravity: { x: 0, y: 9.81, z: -aFwd } }, now);
+      s.lastMotionTime = now;
+      const res = s.step(dt, 'accel', now);
+      d.update(dt, res.speedKmh * STROLLER_SCALE, res.load, true, res.longAccel);
+      d.takeEvents();
+      if (t < 2.5) maxLoad = Math.max(maxLoad, res.load);
+      if (t < 6.2) { gears.add(d.gear); maxSpeed = Math.max(maxSpeed, res.speedKmh); }
+    }
+    console.log('K) Accel-only stroller push:', { maxLoad: +maxLoad.toFixed(2), maxSpeed: +maxSpeed.toFixed(1), gears: [...gears].join(''), endSpeed: +s.accelSpeed.toFixed(2), loadAt08: +computeStrollerLoad(0.8, 3).toFixed(2) });
+    assert.ok(maxLoad > 0.5, 'K: gentle 0.8 m/s^2 push gives lively load: ' + maxLoad);
+    assert.ok(maxSpeed < 7.5, 'K: accel-only stroller speed stays in 0-7 km/h range: ' + maxSpeed);
+    assert.ok(gears.size >= 3, 'K: accel-only stroller climbs through multiple gears: ' + [...gears]);
+    assert.ok(s.accelSpeed < 0.3, 'K: stopping drops stroller speed back to 0: ' + s.accelSpeed);
+  }
+  assert.equal(PRESETS.length, 10, 'K: 10 presets');
+}
+console.log('ALL KINDERWAGEN TESTS PASSED');

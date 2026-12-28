@@ -143,6 +143,15 @@ function silentWavUrl() {
   return 'data:audio/wav;base64,' + btoa(bin);
 }
 
+/** Short pulse per cycle (chuff / diesel knock envelope). */
+function chuffWave(ctx) {
+  const n = 24;
+  const real = new Float32Array(n + 1);
+  const imag = new Float32Array(n + 1);
+  for (let h = 1; h <= n; h++) imag[h] = Math.exp(-h / 7);
+  return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
+}
+
 export class EngineAudio {
   constructor() {
     this.ctx = null;
@@ -457,6 +466,63 @@ export class EngineAudio {
     half.start(t);
     sub.start(t);
     if (buzz) buzz.start(t);
+
+    // Steam Express: rhythmic chuffs. A pulse LFO gates the steam hiss and body,
+    // cadence rising smoothly with RPM.
+    let steam = null;
+    if (preset.steam) {
+      const chuffGain = ctx.createGain();
+      chuffGain.gain.value = 0.35;
+      out.disconnect();
+      out.connect(chuffGain).connect(this.master);
+      const pulse = ctx.createOscillator();
+      pulse.setPeriodicWave(chuffWave(ctx));
+      pulse.frequency.value = 2;
+      const depth = ctx.createGain();
+      depth.gain.value = 0.6;
+      pulse.connect(depth).connect(chuffGain.gain);
+      pulse.start(t);
+      const hiss = ctx.createBufferSource();
+      hiss.buffer = this.noise;
+      hiss.loop = true;
+      const hissBp = ctx.createBiquadFilter();
+      hissBp.type = 'bandpass';
+      hissBp.frequency.value = 1400;
+      hissBp.Q.value = 0.7;
+      const hissGain = ctx.createGain();
+      hissGain.gain.value = 0.5;
+      hiss.connect(hissBp).connect(hissGain).connect(chuffGain);
+      hiss.start(t);
+      // steady soft steam leak underneath so it never goes fully silent between chuffs
+      const leak = ctx.createGain();
+      leak.gain.value = 0.12;
+      hissBp.connect(leak).connect(this.master);
+      steam = { chuffGain, pulse, hiss, leak, sources: [pulse, hiss] };
+    }
+
+    // Turbo Tractor: chunky diesel clatter (band-passed noise pulsed at the firing rate)
+    let diesel = null;
+    if (preset.diesel) {
+      const dn = ctx.createBufferSource();
+      dn.buffer = this.noise;
+      dn.loop = true;
+      const dbp = ctx.createBiquadFilter();
+      dbp.type = 'bandpass';
+      dbp.frequency.value = 1150;
+      dbp.Q.value = 1.4;
+      const dg = ctx.createGain();
+      dg.gain.value = 0.10;
+      const dlfo = ctx.createOscillator();
+      dlfo.setPeriodicWave(chuffWave(ctx));
+      dlfo.frequency.value = 13;
+      const ddepth = ctx.createGain();
+      ddepth.gain.value = 0.10;
+      dlfo.connect(ddepth).connect(dg.gain);
+      dn.connect(dbp).connect(dg).connect(this.master);
+      dn.start(t);
+      dlfo.start(t);
+      diesel = { dg, dlfo, dn, sources: [dn, dlfo] };
+    }
     lopeLfo.start(t);
     intake.start(t);
     exh.start(t);
@@ -466,7 +532,8 @@ export class EngineAudio {
       oscGain, upperGain, halfGain, preDrive, postTrim,
       lp, decelBp, decelGain, biteBp, biteGain, formants,
       lopeLfo, lopeDepth, intakeBp, intakeGain, exhLp, exhGain, turbo,
-      sources: [osc, upper, half, sub, buzz, lopeLfo, intake, exh, turbo && turbo.tOsc, turbo && turbo.tOsc2, turbo && turbo.wN].filter(Boolean),
+      steam, diesel,
+      sources: [osc, upper, half, sub, buzz, lopeLfo, intake, exh, turbo && turbo.tOsc, turbo && turbo.tOsc2, turbo && turbo.wN, ...(steam ? steam.sources : []), ...(diesel ? diesel.sources : [])].filter(Boolean),
     };
   }
 
@@ -610,6 +677,7 @@ export class EngineAudio {
    */
   shiftBark(up, kickdown = false) {
     if (!this.ctx || !this.running) return;
+    if (this.preset && this.preset.steam) { this.steamWhistle(up ? 0.32 : 0.42); return; }
     const t = this.ctx.currentTime;
     const tone = this.preset.popTone * (up ? 0.85 : 1.05);
     const lvl = up ? (this.sport ? 0.50 : 0.28) : (kickdown ? 0.45 : (this.sport ? 0.42 : 0.30));
@@ -626,6 +694,43 @@ export class EngineAudio {
         this.blipTimer = kickdown ? 0.14 : 0.12;
       }
     }
+  }
+
+  /** Cheerful dual-tone steam whistle "toot-toot" (two notes a major third apart). */
+  steamWhistle(dur = 0.36) {
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime;
+    const toot = (start, len, f1) => {
+      for (const [f, g] of [[f1, 0.16], [f1 * 1.26, 0.12], [f1 * 2.0, 0.03]]) {
+        const o = ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(f * 0.985, start);
+        o.frequency.linearRampToValueAtTime(f, start + 0.05);
+        const gn = ctx.createGain();
+        gn.gain.setValueAtTime(0.0001, start);
+        gn.gain.exponentialRampToValueAtTime(g, start + 0.03);
+        gn.gain.setValueAtTime(g, start + len - 0.06);
+        gn.gain.exponentialRampToValueAtTime(0.0001, start + len);
+        o.connect(gn).connect(this.master);
+        o.start(start);
+        o.stop(start + len + 0.02);
+      }
+      const n = ctx.createBufferSource();
+      n.buffer = this.noise;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = f1 * 2;
+      bp.Q.value = 1.2;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, start);
+      ng.gain.exponentialRampToValueAtTime(0.05, start + 0.02);
+      ng.gain.exponentialRampToValueAtTime(0.0001, start + len);
+      n.connect(bp).connect(ng).connect(this.master);
+      n.start(start, Math.random());
+      n.stop(start + len + 0.02);
+    };
+    toot(t0, dur * 0.45, 740);
+    toot(t0 + dur * 0.55, dur * 0.6, 740);
   }
 
   bovFlutter() {
@@ -688,6 +793,14 @@ export class EngineAudio {
     v.upper.frequency.setTargetAtTime(Math.max(16, firing * 2.0), t, smooth);
     v.half.frequency.setTargetAtTime(Math.max(4, firing * 0.5), t, smooth);
     v.sub.frequency.setTargetAtTime(Math.max(10, p.turbine ? rev * 0.5 : rev), t, smooth);
+    if (v.steam) {
+      // ~4 chuffs per wheel revolution, tied to RPM so the cadence follows speed and gear
+      v.steam.pulse.frequency.setTargetAtTime(Math.max(0.6, rev * 1.6), t, 0.05);
+    }
+    if (v.diesel) {
+      v.diesel.dlfo.frequency.setTargetAtTime(Math.max(6, firing), t, 0.04);
+      v.diesel.dg.gain.setTargetAtTime(this.running ? 0.08 + 0.10 * thr : 0, t, 0.06);
+    }
     if (v.buzz) v.buzz.frequency.setTargetAtTime(Math.max(8, firing * 2.01), t, smooth);
 
     const ap = computeAudioParams(p, rpm, thr, decel, this.sport);
