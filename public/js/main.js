@@ -312,9 +312,10 @@ function drawTach(rpm, throttle) {
 // ---------------- Status pills ----------------
 function renderPills() {
   const g = sensors.gps;
-  const gpsTxt = { off: 'GPS off', waiting: 'GPS searching', locked: 'GPS locked' + (g.accuracy ? ' ±' + Math.round(g.accuracy) + ' m' : ''), denied: 'GPS denied', error: 'GPS unavailable', unsupported: 'No GPS' }[g.state] || g.state;
+  let gpsTxt = { off: 'GPS off', waiting: 'GPS searching', locked: 'GPS locked' + (g.accuracy ? ' ±' + Math.round(g.accuracy) + ' m' : ''), denied: 'GPS denied', error: 'GPS unavailable', unsupported: 'No GPS' }[g.state] || g.state;
+  if (sensors.tunnel && state.sensor !== 'demo') gpsTxt = 'TUNNEL · GPS ' + (sensors.rejectedStreak > 0 ? 'degraded' : 'lost');
   $('pillGps').textContent = gpsTxt;
-  $('pillGps').dataset.state = g.state === 'locked' ? 'ok' : (g.state === 'denied' || g.state === 'error' ? 'bad' : 'idle');
+  $('pillGps').dataset.state = sensors.tunnel && state.sensor !== 'demo' ? 'tunnel' : (g.state === 'locked' ? 'ok' : (g.state === 'denied' || g.state === 'error' ? 'bad' : 'idle'));
 
   const m = sensors.motion;
   const gSigned = (sensors.gForce >= 0 ? '+' : '') + sensors.gForce.toFixed(2);

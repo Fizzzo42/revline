@@ -33,6 +33,7 @@ button, select, input { font: inherit; color: inherit; }
 .pills { display: flex; gap: 8px; flex-wrap: wrap; }
 .pill { font-size: 13px; padding: 5px 10px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line); color: var(--muted); }
 .pill[data-state="ok"] { color: var(--green); border-color: #1f5a3a; }
+.pill[data-state="tunnel"] { color: #ffb020; border-color: #7a5a16; }
 .pill[data-state="bad"] { color: #ff7b72; border-color: #6a2a26; }
 
 .cluster {

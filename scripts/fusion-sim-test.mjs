@@ -244,3 +244,190 @@ const at = (trace, tSec) => trace.reduce((best, p) => Math.abs(p.t - tSec) < Mat
 }
 
 console.log('ALL 5 SIMULATION SUITES PASSED');
+
+// ---------------- Tunnel scenarios ----------------
+/**
+ * Tunnel runner: 60 Hz motion, 1 Hz GPS. gpsFn returns
+ * { speedMs, accuracy, frozen } or null (no fix at all).
+ * motionFn returns forward accel m/s^2 or null (no accelerometer).
+ */
+function runTunnel({ mode = 'auto', durationSec, speedAt, accelAt, gpsAt, motion = true }) {
+  const s = new Sensors();
+  const d = new Drivetrain(v8, 'comfort');
+  const t0 = 5_000_000;
+  let lat = 47.3769;
+  let frozenLat = null;
+  const dt = 1 / 60;
+  const trace = [];
+  let nextGps = t0;
+  const steps = Math.round(durationSec / dt);
+  for (let i = 0; i <= steps; i++) {
+    const tSec = i * dt;
+    const now = t0 + Math.round(tSec * 1000);
+    if (now >= nextGps) {
+      const g = gpsAt(tSec);
+      if (g) {
+        if (g.frozen) { if (frozenLat === null) frozenLat = lat; }
+        else { frozenLat = null; lat += g.speedMs / 111320; }
+        s.handlePosition({
+          timestamp: now,
+          coords: { latitude: g.frozen ? frozenLat : lat, longitude: 8.5417, speed: g.speedMs, accuracy: g.accuracy ?? 5 },
+        }, now);
+      }
+      nextGps += 1000;
+    }
+    if (motion) {
+      const aFwd = accelAt(tSec);
+      s.handleMotion({
+        acceleration: { x: 0, y: 0, z: -aFwd },
+        accelerationIncludingGravity: { x: 0, y: 9.81, z: -aFwd },
+      }, now);
+    }
+    const res = s.step(dt, mode, now);
+    const rpm = d.update(dt, res.speedKmh, res.load, true);
+    trace.push({ t: tSec, ...res, rpm, gear: d.gear, trueSpeed: speedAt(tSec) * 3.6, bias: s.bias, rejects: s.rejectedStreak });
+  }
+  return { s, trace };
+}
+
+const kmh = (x) => x / 3.6;
+const maxJump = (trace, tA, tB) => {
+  let m = 0;
+  for (let i = 1; i < trace.length; i++) {
+    if (trace[i].t < tA || trace[i].t > tB) continue;
+    m = Math.max(m, Math.abs(trace[i].speedKmh - trace[i - 1].speedKmh));
+  }
+  return m;
+};
+
+// Scenario A: 90 km/h -> tunnel with frozen + degraded + 0 km/h glitches -> accel to 115 -> cruise -> brake to 70 -> exit, GPS 72
+{
+  const speedAt = (t) => {
+    if (t < 10) return kmh(90);
+    if (t < 16) return kmh(90 + (t - 10) * (25 / 6));      // 90 -> 115
+    if (t < 20) return kmh(115);
+    if (t < 24) return kmh(115 - (t - 20) * (45 / 4));      // 115 -> 70
+    if (t < 34) return kmh(70 + (t - 24) * (2 / 10));       // 70 -> 72
+    return kmh(72);
+  };
+  const accelAt = (t) => {
+    if (t >= 10 && t < 16) return kmh(25 / 6);
+    if (t >= 20 && t < 24) return -kmh(45 / 4);
+    if (t >= 24 && t < 34) return kmh(0.2);
+    return 0;
+  };
+  const inTunnel = (t) => t >= 6 && t < 30;
+  const gpsAt = (t) => {
+    if (!inTunnel(t)) return { speedMs: speedAt(t), accuracy: 5 };
+    const k = Math.round(t) % 4;
+    if (k === 0) return { speedMs: speedAt(t), accuracy: 80 };          // degraded accuracy
+    if (k === 1) return { speedMs: 0, accuracy: 60 };                   // 0 km/h glitch
+    if (k === 2) return { speedMs: kmh(165), accuracy: 45 };            // wild spike
+    return { speedMs: 0, accuracy: 12, frozen: true };                  // frozen coords, 0 km/h
+  };
+  const { s, trace } = runTunnel({ mode: 'auto', durationSec: 40, speedAt, accelAt, gpsAt });
+  const before = at(trace, 5.5);
+  const inTun = at(trace, 9.0);
+  const accel = at(trace, 14.5);
+  const cruise = at(trace, 19.0);
+  const brake = at(trace, 22.5);
+  const afterBrake = at(trace, 27.0);
+  const exit = at(trace, 33.0);
+  const end = at(trace, 39.0);
+  const minInTunnel = Math.min(...trace.filter((p) => p.t > 8.5 && p.t < 30).map((p) => p.speedKmh));
+  const tunnelSeen = trace.some((p) => p.t > 6 && p.t < 30 && p.tunnel);
+  console.log('A) Tunnel cruise+accel+regen:', {
+    before: +before.speedKmh.toFixed(1),
+    tunnelAt9: inTun.tunnel,
+    speedAt9: +inTun.speedKmh.toFixed(1),
+    accelLoad: +accel.load.toFixed(3), accelSpeed: +accel.speedKmh.toFixed(1),
+    cruiseLoad: +cruise.load.toFixed(3), cruiseSpeed: +cruise.speedKmh.toFixed(1),
+    brakeA: +brake.longAccel.toFixed(2), brakeLoad: +brake.load.toFixed(3),
+    afterBrake: +afterBrake.speedKmh.toFixed(1),
+    exitTunnel: exit.tunnel, exitSpeed: +exit.speedKmh.toFixed(1),
+    endSpeed: +end.speedKmh.toFixed(1),
+    minInTunnel: +minInTunnel.toFixed(1),
+    maxFrameJumpExit: +maxJump(trace, 29, 36).toFixed(2),
+  });
+  assert.ok(tunnelSeen, 'A: tunnel mode engaged');
+  assert.ok(minInTunnel > 60, 'A: speed never plunges in tunnel: ' + minInTunnel);
+  assert.ok(Math.abs(inTun.speedKmh - 90) < 4, 'A: holds 90 on tunnel entry: ' + inTun.speedKmh);
+  assert.ok(accel.load > 0.30 && accel.load > cruise.load + 0.2, 'A: accel load rises inside tunnel: ' + accel.load);
+  assert.ok(accel.speedKmh > 100 && accel.speedKmh < 118, 'A: speed rises toward 115 inside tunnel: ' + accel.speedKmh);
+  assert.ok(cruise.load < 0.16, 'A: cruise load quiet inside tunnel: ' + cruise.load);
+  assert.ok(Math.abs(cruise.speedKmh - 115) < 6, 'A: cruise ~115 inside tunnel: ' + cruise.speedKmh);
+  assert.ok(brake.longAccel < -1.5, 'A: braking detected inside tunnel: ' + brake.longAccel);
+  assert.ok(brake.load < 0.02, 'A: load 0 while braking in tunnel: ' + brake.load);
+  assert.ok(Math.abs(afterBrake.speedKmh - 70) < 6, 'A: slowed to ~70 inside tunnel: ' + afterBrake.speedKmh);
+  assert.ok(!exit.tunnel, 'A: GPS re-acquired after exit');
+  assert.ok(Math.abs(end.speedKmh - 72) < 3, 'A: converged to GPS after exit: ' + end.speedKmh);
+  assert.ok(maxJump(trace, 29, 36) < 1.5, 'A: no violent speed jump on exit');
+  assert.ok(Math.abs(s.bias) < 0.3, 'A: bias stayed frozen/unchanged: ' + s.bias);
+}
+
+// Scenario B: tunnel traffic stop
+{
+  const speedAt = (t) => {
+    if (t < 8) return kmh(80);
+    if (t < 14) return kmh(80 - (t - 8) * (80 / 6));   // brake to 0
+    if (t < 20) return 0;                              // stopped
+    if (t < 26) return kmh((t - 20) * 10);             // back to 60
+    return kmh(60);
+  };
+  const accelAt = (t) => {
+    if (t >= 8 && t < 14) return -kmh(80 / 6);
+    if (t >= 20 && t < 26) return kmh(10);
+    return 0;
+  };
+  const gpsAt = (t) => {
+    if (t < 5 || t >= 32) return { speedMs: speedAt(t), accuracy: 5 };
+    return Math.round(t) % 2 ? { speedMs: 0, accuracy: 70 } : null;
+  };
+  const { trace } = runTunnel({ mode: 'auto', durationSec: 38, speedAt, accelAt, gpsAt });
+  const stopped = at(trace, 17.0);
+  const launch = at(trace, 24.0);
+  const end = at(trace, 37.0);
+  console.log('B) Tunnel traffic stop:', {
+    tunnelWhileStopped: stopped.tunnel,
+    stoppedSpeed: +stopped.speedKmh.toFixed(1), stoppedLoad: +stopped.load.toFixed(3),
+    launchSpeed: +launch.speedKmh.toFixed(1), launchLoad: +launch.load.toFixed(3),
+    endTunnel: end.tunnel, endSpeed: +end.speedKmh.toFixed(1),
+  });
+  assert.ok(stopped.tunnel, 'B: still in tunnel while stopped');
+  assert.ok(stopped.speedKmh < 3, 'B: speed reaches ~0 and stays: ' + stopped.speedKmh);
+  assert.ok(launch.speedKmh > 30 && launch.speedKmh < 50, 'B: revs/accelerates cleanly on takeoff: ' + launch.speedKmh);
+  assert.ok(launch.load > 0.6, 'B: takeoff load high: ' + launch.load);
+  assert.ok(!end.tunnel && Math.abs(end.speedKmh - 60) < 3, 'B: re-acquired after exit: ' + end.speedKmh);
+}
+
+// Scenario C: GPS-only Tesla browser tunnel
+{
+  const speedAt = (t) => (t < 30 ? kmh(100) : kmh(100));
+  const gpsAt = (t) => {
+    if (t < 6 || t >= 28) return { speedMs: kmh(100), accuracy: 5 };
+    const k = Math.round(t) % 3;
+    if (k === 0) return { speedMs: 0, accuracy: 90 };
+    if (k === 1) return { speedMs: kmh(160), accuracy: 55 };
+    return null;
+  };
+  const { trace } = runTunnel({ mode: 'gps', durationSec: 36, speedAt, accelAt: () => 0, gpsAt, motion: false });
+  const mid = at(trace, 16.0);
+  const late = at(trace, 26.0);
+  const end = at(trace, 35.0);
+  const seg = trace.filter((p) => p.t > 6 && p.t < 28);
+  const minS = Math.min(...seg.map((p) => p.speedKmh));
+  const maxS = Math.max(...seg.map((p) => p.speedKmh));
+  const maxLoad = Math.max(...seg.map((p) => p.load));
+  console.log('C) GPS-only tunnel:', {
+    tunnel: mid.tunnel, midSpeed: +mid.speedKmh.toFixed(1), lateSpeed: +late.speedKmh.toFixed(1),
+    minS: +minS.toFixed(1), maxS: +maxS.toFixed(1), maxLoad: +maxLoad.toFixed(3),
+    endTunnel: end.tunnel, endSpeed: +end.speedKmh.toFixed(1),
+  });
+  assert.ok(mid.tunnel, 'C: tunnel hold engaged');
+  assert.ok(minS > 95 && maxS < 105, 'C: holds ~100 km/h through tunnel glitches: ' + minS + '..' + maxS);
+  assert.ok(maxLoad < 0.16, 'C: quiet cruise load in tunnel: ' + maxLoad);
+  assert.ok(!end.tunnel && Math.abs(end.speedKmh - 100) < 3, 'C: resumes GPS on exit');
+}
+
+console.log('ALL TUNNEL SCENARIOS PASSED');
+

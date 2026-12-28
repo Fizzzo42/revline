@@ -99,6 +99,22 @@ export class Sensors {
     this.lastMotionTime = 0;
     this.linHistory = [];    // ring buffer of { t, x, y, z } horizontal linear accel for GPS alignment
 
+    // Tunnel / GPS-dropout handling
+    this.lastSeenT = 0;          // latest GPS timestamp seen (accepted or rejected)
+    this.lastAcceptedPos = null; // last accepted coordinates
+    this.lastGoodFix = 0;        // wall-clock ms of last accepted fix
+    this.hadGoodFix = false;
+    this.rejectedStreak = 0;
+    this.lastRejectAt = 0;
+    this.rejectReason = '';
+    this.tunnel = false;         // true while dead-reckoning / holding through a GPS dropout
+    this.tunnelSince = 0;
+    this.reacquire = [];         // candidate good fixes while in tunnel
+    this.blendUntil = 0;         // gentle GPS blend window after tunnel exit
+    this.drSpeed = 0;            // km/h dead-reckoned speed
+    this.holdSpeed = 0;          // km/h held speed for GPS-only tunnel
+    this.lastStepNow = 0;
+
     this._onMotion = (e) => this.handleMotion(e);
   }
 
@@ -132,28 +148,96 @@ export class Sensors {
     const c = pos.coords;
     const now = nowMs !== undefined ? nowMs : Date.now();
     const t = pos.timestamp || now;
-    if (this.lastPos && t <= this.lastPos.t) return; // ignore non-increasing timestamps
+    if (this.lastSeenT && t <= this.lastSeenT) return; // ignore non-increasing timestamps
+    this.lastSeenT = t;
+
+    const acc = typeof c.accuracy === 'number' && Number.isFinite(c.accuracy) ? c.accuracy : null;
+    const ref = this.tunnel ? this.drSpeed : this.fusedSpeed; // km/h reference for plausibility
+    const motionFresh = this.motion.state === 'on' && (now - this.lastMotionTime) < 1500;
+
+    const reject = (reason) => {
+      this.rejectedStreak++;
+      this.lastRejectAt = now;
+      this.rejectReason = reason;
+      this.gps.accuracy = acc;
+      // Do NOT touch gpsSpeed, gpsAccel, lastGoodFix, bias or alignment.
+      this.onStatus();
+    };
+
+    // Gate 1: poor accuracy (tunnel mouth / inside tunnel / urban canyon)
+    if (acc !== null && acc > 35) { reject('accuracy'); return; }
 
     let speed = null; // m/s
     let fromDoppler = false;
-    if (typeof c.speed === 'number' && Number.isFinite(c.speed) && c.speed >= 0) {
+    const hasDoppler = typeof c.speed === 'number' && Number.isFinite(c.speed) && c.speed >= 0;
+    const prevPos = this.lastAcceptedPos;
+    if (hasDoppler) {
       speed = c.speed;
       fromDoppler = true;
-    } else if (this.lastPos) {
-      const dt = (t - this.lastPos.t) / 1000;
+    } else if (prevPos) {
+      const dt = (t - prevPos.t) / 1000;
       if (dt > 0.2 && dt < 10) {
-        const d = haversine(this.lastPos, { lat: c.latitude, lon: c.longitude });
-        const noise = Math.max(3, (c.accuracy || 10) * 0.5);
+        const d = haversine(prevPos, { lat: c.latitude, lon: c.longitude });
+        if (d < 1.0 && ref > 5) {
+          // Frozen / duplicate coordinates with no speed: not a real stop.
+          reject('frozen');
+          return;
+        }
+        const noise = Math.max(3, (acc || 10) * 0.5);
         if (d < noise && this.gpsSpeed < 4) speed = 0;
         else speed = d / dt;
       }
+    } else if (!prevPos) {
+      // first fix without speed: accept position only
+    }
+
+    if (speed !== null && this.hadGoodFix) {
+      const kmh = speed * 3.6;
+      const dtFix = this.prevGpsTime ? Math.max(0.3, (t - this.prevGpsTime) / 1000) : 1;
+      const dvdt = (kmh - ref) / 3.6 / dtFix; // m/s^2 implied vs current estimate
+
+      // Gate 2: sudden drop to ~0 while moving and the accelerometer shows no strong braking
+      if (kmh < 3 && ref > 15) {
+        const braking = motionFresh && this.longAccel < -1.2;
+        if (!braking) { reject('drop'); return; }
+      }
+      // Gate 3: unphysical speed jump when accuracy is mediocre (> 15 m) or unknown-quality
+      if (acc !== null && acc > 15 && Math.abs(dvdt) > 12) { reject('jump'); return; }
+      // Gate 4: wild spike even with good reported accuracy (e.g. 90 -> 170 km/h in 1 s)
+      if (Math.abs(dvdt) > 15) { reject('spike'); return; }
+      // Gate 5: while dead-reckoning, a fix far from the dead-reckoned speed needs confirmation
+      // (handled by re-acquisition consistency below), but reject absurd ones outright.
+      if (this.tunnel && Math.abs(kmh - this.drSpeed) > 60) { reject('tunnel-outlier'); return; }
     }
 
     const here = { lat: c.latitude, lon: c.longitude, t };
+
+    if (this.tunnel && speed !== null) {
+      // Re-acquisition: require 2 consistent good fixes before trusting GPS again.
+      const kmh = speed * 3.6;
+      const last = this.reacquire[this.reacquire.length - 1];
+      if (last && (t - last.t) < 4000 && Math.abs(kmh - last.kmh) < Math.max(8, 0.15 * Math.max(kmh, last.kmh)) + 4 * ((t - last.t) / 1000)) {
+        this.reacquire.push({ kmh, t });
+      } else {
+        this.reacquire = [{ kmh, t }];
+      }
+      this.lastAcceptedPos = here;
+      this.gps.accuracy = acc;
+      if (this.reacquire.length >= 2) {
+        this.exitTunnel(speed, t, now, fromDoppler);
+      }
+      this.onStatus();
+      return;
+    }
+
+    this.acceptFix(speed, fromDoppler, here, t, now, acc, c);
+  }
+
+  acceptFix(speed, fromDoppler, here, t, now, acc, c) {
     if (speed !== null) {
-      // Reject physically impossible single-tick spikes (> 12 m/s^2)
-      if (this.lastPos && this.prevRawGpsMs !== null) {
-        const dt = Math.max(0.2, (t - this.lastPos.t) / 1000);
+      // Clamp (not reject) rare large changes on good fixes, as before
+      if (this.lastAcceptedPos && this.prevRawGpsMs !== null) {
+        const dt = Math.max(0.2, (t - this.lastAcceptedPos.t) / 1000);
         const delta = speed - this.prevRawGpsMs;
         if (delta / dt > 12) speed = this.prevRawGpsMs + 12 * dt;
         else if (delta / dt < -14) speed = Math.max(0, this.prevRawGpsMs - 14 * dt);
@@ -162,24 +246,19 @@ export class Sensors {
       const rawKmh = speed * 3.6;
       this.gps.rawKmh = rawKmh;
 
-      // Compute GPS acceleration from raw unsmoothed speed delta so it doesn't linger for seconds after lift-off
       if (this.prevGpsTime && this.prevRawGpsMs !== null) {
         const dt = (t - this.prevGpsTime) / 1000;
         if (dt >= 0.25 && dt <= 3.5) {
           const instAccel = clamp((speed - this.prevRawGpsMs) / dt, -10, 10);
-          // Light 2-tick smoothing so 1 Hz GPS jitter is tame without multi-second lag
           this.gpsAccel = this.gpsAccel * 0.3 + instAccel * 0.7;
 
-          // Time-matched forward-axis alignment: compare GPS acceleration window with
-          // mean horizontal linear acceleration recorded over that exact same window!
-          const accOk = !c.accuracy || c.accuracy <= 25;
-          if (accOk && rawKmh > 8 && instAccel > 0.75 && this.motion.state === 'on') {
+          const accOk = !acc || acc <= 25;
+          if (accOk && !this.tunnel && rawKmh > 8 && instAccel > 0.75 && this.motion.state === 'on') {
             this._alignForwardFromWindow(this.prevGpsTime - 250, t);
           }
         }
       }
 
-      // Doppler speed is already clean: use responsive alpha=0.75; haversine uses 0.55
       const alpha = rawKmh < 2 ? 0.8 : (fromDoppler ? 0.75 : 0.55);
       const smoothed = this.gps.speedKmh === null
         ? rawKmh
@@ -189,13 +268,38 @@ export class Sensors {
       this.prevGpsTime = t;
       this.gps.speedKmh = smoothed < 1.2 ? 0 : smoothed;
       this.gpsSpeed = this.gps.speedKmh;
+      this.hadGoodFix = true;
     }
 
+    this.lastAcceptedPos = here;
     this.lastPos = here;
-    this.gps.accuracy = c.accuracy;
-    this.gps.lastFix = now;
+    this.gps.accuracy = acc;
+    if (speed !== null) {
+      this.lastGoodFix = now;
+      this.gps.lastFix = now;
+      this.rejectedStreak = 0;
+    }
     this.gps.state = 'locked';
     this.onStatus();
+  }
+
+  exitTunnel(speed, t, now, fromDoppler) {
+    this.tunnel = false;
+    this.reacquire = [];
+    this.rejectedStreak = 0;
+    // Re-anchor GPS speed directly to the confirmed fix, then blend fused speed gently.
+    const kmh = speed * 3.6;
+    this.gps.speedKmh = kmh < 1.2 ? 0 : kmh;
+    this.gpsSpeed = this.gps.speedKmh;
+    this.gps.rawKmh = kmh;
+    this.prevRawGpsMs = speed;
+    this.prevGpsTime = t;
+    this.gpsAccel = 0;
+    this.lastGoodFix = now;
+    this.gps.lastFix = now;
+    this.gps.state = 'locked';
+    this.hadGoodFix = true;
+    this.blendUntil = now + 1800; // ~1.8 s gentle convergence, no RPM jump
   }
 
   _alignForwardFromWindow(tStart, tEnd) {
@@ -339,9 +443,10 @@ export class Sensors {
 
     // Adaptive zero-bias tracker:
     // Absorbs road incline, slight mount shift, or gravity-filter residual whenever speed is steady.
-    const gpsFresh = this.gps.state === 'locked' && (now - this.gps.lastFix) < 3500;
+    const gpsFresh = this.gps.state === 'locked' && this.lastGoodFix > 0 && (now - this.lastGoodFix) < 3500 && !this.tunnel;
     const gpsSteady = gpsFresh && (this.gpsSpeed < 1.5 || Math.abs(this.gpsAccel) < 0.28);
-    const accelQuiet = !gpsFresh && Math.abs(rawLong - this.bias) < 0.55;
+    // In a tunnel the bias estimate is frozen: stale GPS must not make real acceleration look like bias.
+    const accelQuiet = !gpsFresh && !this.tunnel && Math.abs(rawLong - this.bias) < 0.55;
 
     if (gpsSteady || accelQuiet) {
       this.steadyTime += dt;
@@ -373,7 +478,9 @@ export class Sensors {
 
     // Accel-only velocity integration (used when mode === 'accel' or no GPS lock)
     let v = this.accelSpeed / 3.6 + this.longAccel * dt;
-    if (gpsFresh) {
+    if (this.tunnel) {
+      // dead-reckoning owns speed in tunnels
+    } else if (gpsFresh) {
       v += ((this.gpsSpeed / 3.6) - v) * (1 - Math.exp(-dt / 1.2));
     } else {
       v *= Math.exp(-dt * 0.18);
@@ -425,16 +532,31 @@ export class Sensors {
   /**
    * Advance sensor fusion and decoupled engine load for one animation frame.
    * mode: 'auto' | 'gps' | 'accel'
-   * Returns { speedKmh, longAccel, load, targetLoad, source, gpsFresh, motionOn }.
    */
   step(dt, mode, nowMs) {
     const now = nowMs !== undefined ? nowMs : Date.now();
-    const gpsAge = this.gps.lastFix ? (now - this.gps.lastFix) : Infinity;
-    const gpsFresh = this.gps.state === 'locked' && gpsAge < 4000;
+    this.lastStepNow = now;
+    const goodAge = this.lastGoodFix ? (now - this.lastGoodFix) : Infinity;
+    const gpsFresh = this.gps.state !== 'off' && this.hadGoodFix && goodAge < 4000 && !this.tunnel;
     const motionFresh = this.motion.state === 'on' && (now - this.lastMotionTime) < 1500;
 
-    // Decay stale GPS acceleration if no new fix has arrived for > 1.2 s
-    if (gpsAge > 1200) {
+    // ---- Tunnel detection ----
+    // Enter when no accepted fix for > 2.4 s, or degraded fixes keep being rejected.
+    if (!this.tunnel && this.hadGoodFix && mode !== 'accel' && mode !== 'demo') {
+      const lost = goodAge > 2400;
+      const degraded = this.rejectedStreak >= 2 && goodAge > 1800;
+      if (lost || degraded) {
+        this.tunnel = true;
+        this.tunnelSince = now;
+        this.reacquire = [];
+        this.blendUntil = 0;
+        this.drSpeed = this.fusedSpeed;
+        this.holdSpeed = this.fusedSpeed;
+        this.gpsAccel = 0;
+      }
+    }
+
+    if (gpsFresh && goodAge > 1200) {
       this.gpsAccel *= Math.exp(-dt / 0.35);
       if (Math.abs(this.gpsAccel) < 0.05) this.gpsAccel = 0;
     }
@@ -442,19 +564,43 @@ export class Sensors {
     let speedKmh = 0;
     let source = '';
     let aLongForLoad = 0;
+    const blending = !this.tunnel && this.blendUntil > now;
 
-    if (mode === 'gps') {
-      if (gpsFresh) {
-        // Smoothly interpolate toward GPS speed so 1 Hz updates don't cause harsh RPM steps
-        const alphaS = 1 - Math.exp(-dt / 0.22);
+    if (this.tunnel && (mode === 'auto' || mode === 'gps')) {
+      if (mode === 'auto' && motionFresh) {
+        // Accelerometer dead-reckoning from the tunnel-entry speed.
+        let v = this.drSpeed / 3.6 + this.longAccel * dt;
+        // Near standstill without forward acceleration, settle to a full stop
+        // (the deadzone trims a little of each braking sample, so creep is removed here).
+        if (v < 1.6 && this.longAccel <= 0.05) {
+          v *= Math.exp(-dt / 0.3);
+          if (v < 0.15) v = 0;
+        }
+        v = clamp(v, 0, 75);
+        this.drSpeed = v * 3.6;
+        speedKmh = this.drSpeed;
+        aLongForLoad = this.longAccel;
+        source = 'TUNNEL · Accel dead-reckoning';
+      } else {
+        // GPS-only (Tesla browser) or motion unavailable: hold last good speed, quiet cruise.
+        this.drSpeed = this.holdSpeed;
+        speedKmh = this.holdSpeed;
+        aLongForLoad = 0; // -> cruise load for this speed
+        source = 'TUNNEL · holding speed';
+      }
+    } else if (mode === 'gps') {
+      if (gpsFresh || blending) {
+        const tau = blending ? 0.7 : 0.22;
+        const alphaS = 1 - Math.exp(-dt / tau);
         speedKmh = this.fusedSpeed + (this.gpsSpeed - this.fusedSpeed) * alphaS;
         if (this.gpsSpeed < 1 && speedKmh < 1) speedKmh = 0;
-        source = 'GPS';
+        source = blending ? 'GPS re-acquired' : 'GPS';
       } else {
-        speedKmh = this.fusedSpeed * Math.exp(-dt * 0.5);
+        speedKmh = this.fusedSpeed; // never had GPS yet or waiting: hold, don't slam to 0
+        if (!this.hadGoodFix) speedKmh = 0;
         source = 'GPS (no fix)';
       }
-      aLongForLoad = gpsFresh ? applyDeadzone(this.gpsAccel, 0.22) : 0;
+      aLongForLoad = (gpsFresh || blending) ? applyDeadzone(this.gpsAccel, 0.22) : 0;
     } else if (mode === 'accel') {
       if (motionFresh) {
         speedKmh = this.accelSpeed;
@@ -471,28 +617,30 @@ export class Sensors {
       }
     } else {
       // Auto mode: complementary GPS + accelerometer velocity fusion
-      if (gpsFresh && motionFresh) {
+      if ((gpsFresh || blending) && motionFresh) {
         const vGps = this.gpsSpeed / 3.6;
-        // Predict sub-second delta from deadzoned longitudinal accel
         const vPred = this.fusedSpeed / 3.6 + this.longAccel * dt;
-        // Strong anchor back to GPS (tau = 0.45 s) so speed never runs away or stays high when coasting
-        const kGps = 1 - Math.exp(-dt / 0.45);
+        const tau = blending ? 0.75 : 0.45;
+        const kGps = 1 - Math.exp(-dt / tau);
         let vFused = vPred + (vGps - vPred) * kGps;
-        // Hard innovation clamp: fused speed can never stray > 3.5 m/s (~12.6 km/h) from GPS
-        vFused = clamp(vFused, Math.max(0, vGps - 3.5), vGps + 3.5);
+        if (!blending) {
+          vFused = clamp(vFused, Math.max(0, vGps - 3.5), vGps + 3.5);
+        } else {
+          // after a tunnel allow a wider band but still limit sudden jumps
+          vFused = clamp(vFused, Math.max(0, vGps - 8), vGps + 8);
+        }
         if (this.gpsSpeed < 1.5 && Math.abs(this.longAccel) < 0.25) {
           vFused *= Math.exp(-dt / 0.15);
           if (vFused < 0.2) vFused = 0;
         }
         speedKmh = Math.max(0, vFused * 3.6);
-        // Load is driven directly by instantaneous longitudinal acceleration!
         aLongForLoad = this.longAccel;
-        source = this.motion.aligned ? 'GPS + Accel ✓' : 'GPS + Accel';
-      } else if (gpsFresh) {
-        const alphaS = 1 - Math.exp(-dt / 0.22);
+        source = blending ? 'GPS re-acquired + Accel' : (this.motion.aligned ? 'GPS + Accel ✓' : 'GPS + Accel');
+      } else if (gpsFresh || blending) {
+        const alphaS = 1 - Math.exp(-dt / (blending ? 0.7 : 0.22));
         speedKmh = this.fusedSpeed + (this.gpsSpeed - this.fusedSpeed) * alphaS;
         aLongForLoad = applyDeadzone(this.gpsAccel, 0.22);
-        source = 'GPS';
+        source = blending ? 'GPS re-acquired' : 'GPS';
       } else if (motionFresh) {
         speedKmh = this.accelSpeed;
         aLongForLoad = this.longAccel;
@@ -505,17 +653,17 @@ export class Sensors {
     }
 
     this.fusedSpeed = speedKmh;
+    if (this.tunnel) this.drSpeed = speedKmh;
 
-    // Decoupled Engine Load (0..1) with fast attack and fast release
     const target = computeTargetLoad(aLongForLoad, speedKmh);
     this.targetLoad = target;
     let tau;
     if (target > this.load) {
-      tau = 0.075; // 75 ms attack: snappy throttle response
+      tau = 0.075;
     } else if (aLongForLoad < -0.35) {
-      tau = 0.085; // 85 ms release on regen/braking: immediate shutoff
+      tau = 0.085;
     } else {
-      tau = 0.13;  // 130 ms release to cruise: drops within ~200-250 ms
+      tau = 0.13;
     }
     this.load += (target - this.load) * (1 - Math.exp(-dt / tau));
     if (this.load < 0.005 && target === 0) this.load = 0;
@@ -528,6 +676,7 @@ export class Sensors {
       source,
       gpsFresh,
       motionOn: motionFresh,
+      tunnel: this.tunnel,
     };
   }
 
