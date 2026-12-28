@@ -1,25 +1,73 @@
-// Revline procedural engine synthesizer (Web Audio API, no samples).
+// Revline procedural engine synthesizer (Web Audio API, zero external samples).
+// Designed for visceral timbre/harmonic intensity under load and rich, audible engine braking on decel.
 
-const OUTPUT_TRIM = 0.65; // headroom so idle/cruise stay calm and full throttle roars without clipping
+const OUTPUT_TRIM = 0.62;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-/** Pure loudness & filter-cutoff curve driven by RPM and decoupled engine load (0..1). */
-export function computeAudioParams(preset, rpm, load) {
-  const rpmN = Math.min(1.1, Math.max(0, rpm) / preset.redline);
-  const thr = Math.min(1, Math.max(0, load));
-  const thrCurve = Math.pow(thr, 0.85);
-  // Closed throttle plate muffles upper harmonics even at mid/high RPM; open throttle opens exhaust wide.
-  const cutoff = Math.min(
-    14000,
-    (170 + preset.bright * 120)
-      + rpmN * (420 + preset.bright * 380)
-      + thrCurve * (1650 + preset.bright * 3500) * (0.45 + 0.65 * rpmN),
+/**
+ * Pure timbre, saturation, harmonic-crossfade and loudness curves driven by RPM, load (0..1), and decel (0..1).
+ * Exported so automated simulation tests verify both loudness and spectral/harmonic intensity directly.
+ */
+export function computeAudioParams(preset, rpm, load, decel = 0, sport = false) {
+  const rpmN = clamp(rpm / preset.redline, 0, 1.15);
+  const thr = clamp(load, 0, 1);
+  const dec = clamp(decel, 0, 1);
+  const thrC = Math.pow(thr, 0.8);
+
+  // Dynamic saturation drive: clean warm mechanical purr on cruise/decel -> snarling rasp under heavy load
+  const preDrive = 0.60 + thrC * (1.75 + preset.drive * 0.42) + dec * 0.12;
+  // Post-shaper trim keeps saturation about harmonic GRIT & RASP rather than just turning up volume
+  const postTrim = 1 / (0.68 + 0.32 * preDrive);
+
+  // Harmonic crossfade: warm fundamental + 2nd at low load, aggressive upper combustion orders (3rd-6th) under load
+  const upperGain = 0.04 + Math.pow(thr, 0.72) * (0.50 + 0.20 * rpmN) * (preset.turbine ? 0.5 : 1);
+
+  // Dual-path exhaust filtering:
+  // Path A (Warm Body): always active so cruise & engine braking remain rich and clearly audible
+  const bodyCutoff = clamp(
+    (360 + preset.bright * 150) + rpmN * (640 + preset.bright * 400) + thrC * 520,
+    240,
+    3400,
   );
-  // Strong dynamic loudness contrast: idle ~0.22, steady cruise ~0.30, coasting ~0.25, full throttle ~1.10
-  const level = Math.min(
-    1.25,
-    0.20 + 0.14 * rpmN + (0.66 + 0.24 * rpmN) * thrCurve,
+  // Path B (Snarling Bite): upper-mid exhaust bark & growl that opens fiercely with throttle load
+  const biteFreq = clamp(
+    (700 + preset.bright * 340) + rpmN * (1550 + preset.bright * 1350) + thrC * 450,
+    550,
+    4400,
   );
-  return { rpmN, cutoff, level };
+  const biteGain = 0.05 + thrC * (0.88 + preset.bright * 0.35) * (0.45 + 0.60 * rpmN);
+
+  // Engine-braking resonance: deep hollow exhaust drone + overrun burble when decelerating
+  const decelFreq = clamp(150 + rpmN * 290, 130, 520);
+  const decelGain = dec * (0.34 + 0.26 * rpmN) * (sport ? 1.25 : 1.0) * (preset.turbine ? 0.2 : 1);
+
+  // Intake induction roar (mid-band air rush scaling strongly with load + RPM)
+  const intakeGain = preset.intake * (0.04 + thrC * 0.54) * (0.35 + rpmN);
+
+  // Balanced dynamic loudness: audible cruise/decel (~0.45-0.56), full-load swell (~0.92-1.02, ~5.5 dB rise)
+  const level = clamp(
+    0.40 + 0.14 * rpmN + 0.08 * dec + (0.38 + 0.10 * rpmN) * thrC,
+    0.35,
+    1.12,
+  );
+
+  // Effective upper cutoff for diagnostics/tests
+  const cutoff = clamp(bodyCutoff + biteGain * (1900 + preset.bright * 1400), 240, 14000);
+
+  return {
+    rpmN,
+    preDrive,
+    postTrim,
+    upperGain,
+    bodyCutoff,
+    biteFreq,
+    biteGain,
+    decelFreq,
+    decelGain,
+    intakeGain,
+    cutoff,
+    level,
+  };
 }
 
 const AC = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
@@ -30,7 +78,9 @@ function makeCurve(amount) {
   const k = amount;
   for (let i = 0; i < n; i++) {
     const x = (i * 2) / n - 1;
-    c[i] = ((1 + k) * x) / (1 + k * Math.abs(x));
+    // Slight asymmetry adds even-order warmth + odd-order exhaust snarl as preDrive increases
+    const ax = x + 0.12 * x * x;
+    c[i] = Math.tanh(ax * (1 + k * 0.55));
   }
   return c;
 }
@@ -42,7 +92,7 @@ function noiseBuffer(ctx, seconds = 2) {
   let last = 0;
   for (let i = 0; i < len; i++) {
     const w = Math.random() * 2 - 1;
-    last = 0.6 * last + 0.4 * w; // slightly pink
+    last = 0.6 * last + 0.4 * w;
     d[i] = w * 0.6 + last * 0.6;
   }
   return buf;
@@ -52,12 +102,28 @@ function engineWave(ctx, preset) {
   const amps = preset.wave.amps;
   const real = new Float32Array(amps.length + 2);
   const imag = new Float32Array(amps.length + 2);
-  // half-order (crossplane lope) lives at index... PeriodicWave harmonics are integer.
-  // We synthesize half-order separately with a second oscillator, so only integers here.
   for (let h = 0; h < amps.length; h++) {
     const phase = (h * 1.7) % (Math.PI * 2);
     imag[h + 1] = amps[h] * Math.cos(phase);
     real[h + 1] = amps[h] * Math.sin(phase) * 0.6;
+  }
+  return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
+}
+
+/** Upper combustion harmonics wave (3rd, 4th, 5th, 6th order emphasis for snarling load intensity). */
+function upperWave(ctx, preset) {
+  const amps = [0, 0.25, 0.95, 0.80, 0.65, 0.55, 0.35, 0.28, 0.18, 0.12];
+  if (preset.id === 'v10' || preset.id === 'v12' || preset.id === 'flat-six') {
+    amps[3] = 1.0; amps[4] = 0.85; amps[5] = 0.75; amps[6] = 0.50;
+  } else if (preset.id === 'muscle-v8') {
+    amps[1] = 0.55; amps[2] = 1.0; amps[3] = 0.75; amps[4] = 0.55;
+  }
+  const real = new Float32Array(amps.length + 2);
+  const imag = new Float32Array(amps.length + 2);
+  for (let h = 0; h < amps.length; h++) {
+    const phase = (h * 2.1) % (Math.PI * 2);
+    imag[h + 1] = amps[h] * Math.cos(phase);
+    real[h + 1] = amps[h] * Math.sin(phase) * 0.5;
   }
   return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
 }
@@ -74,6 +140,10 @@ export class EngineAudio {
     this.lastThrottle = 0;
     this.peakLoad = 0;
     this.popCooldown = 0;
+    this.popQueue = 0;
+    this.popTimer = 0;
+    this.popStrength = 0;
+    this.blipTimer = 0;
     this.flutterTimer = 0;
   }
 
@@ -88,9 +158,9 @@ export class EngineAudio {
     this.comp = ctx.createDynamicsCompressor();
     this.comp.threshold.value = -6;
     this.comp.knee.value = 10;
-    this.comp.ratio.value = 2.5;
-    this.comp.attack.value = 0.004;
-    this.comp.release.value = 0.18;
+    this.comp.ratio.value = 2.4;
+    this.comp.attack.value = 0.005;
+    this.comp.release.value = 0.16;
 
     this.limiter = ctx.createDynamicsCompressor();
     this.limiter.threshold.value = -1.5;
@@ -128,42 +198,87 @@ export class EngineAudio {
     out.gain.value = 0;
     out.connect(this.master);
 
-    // firing oscillator
+    // 1. Main firing-order oscillator
     const osc = ctx.createOscillator();
     osc.setPeriodicWave(engineWave(ctx, preset));
     const oscGain = ctx.createGain();
     oscGain.gain.value = 0.55;
 
-    // half-order rumble
+    // 2. Upper combustion harmonic oscillator (crossfaded in aggressively with load)
+    const upper = ctx.createOscillator();
+    upper.setPeriodicWave(upperWave(ctx, preset));
+    upper.detune.value = 4;
+    const upperGain = ctx.createGain();
+    upperGain.gain.value = 0.05;
+
+    // 3. Half-order rumble / crossplane lope / decel burble
     const half = ctx.createOscillator();
     half.type = 'sawtooth';
     const halfGain = ctx.createGain();
     halfGain.gain.value = preset.wave.half * 0.35;
 
-    // sub fundamental
+    // 4. Warm sub fundamental (keeps idle, cruise & engine braking rich)
     const sub = ctx.createOscillator();
     sub.type = 'sine';
     const subGain = ctx.createGain();
-    subGain.gain.value = preset.sub * 0.5;
+    subGain.gain.value = Math.max(0.22, preset.sub * 0.52);
 
-    // rotary buzz: slight detune pair
+    // 5. Rotary buzz
     let buzz = null, buzzGain = null;
     if (preset.buzz) {
       buzz = ctx.createOscillator();
       buzz.type = 'square';
       buzz.detune.value = 14;
       buzzGain = ctx.createGain();
-      buzzGain.gain.value = preset.buzz * 0.12;
+      buzzGain.gain.value = preset.buzz * 0.14;
     }
+
+    // Dynamic pre-shaper drive -> WaveShaper -> compensating post-trim
+    const preDrive = ctx.createGain();
+    preDrive.gain.value = 0.8;
 
     const shaper = ctx.createWaveShaper();
     shaper.curve = makeCurve(preset.drive);
     shaper.oversample = '2x';
 
+    const postTrim = ctx.createGain();
+    postTrim.gain.value = 0.9;
+
+    osc.connect(oscGain).connect(preDrive);
+    upper.connect(upperGain).connect(preDrive);
+    half.connect(halfGain).connect(preDrive);
+    sub.connect(subGain).connect(preDrive);
+    if (buzz) buzz.connect(buzzGain).connect(preDrive);
+
+    preDrive.connect(shaper).connect(postTrim);
+
+    // Dual-path exhaust filtering:
+    // Path A: Warm Body lowpass (always audible on cruise & decel)
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.value = 600;
-    lp.Q.value = 0.8;
+    lp.Q.value = 0.9;
+    const body = ctx.createGain();
+    body.gain.value = 0.82;
+    postTrim.connect(lp).connect(body).connect(out);
+
+    // Path A2: Hollow Engine-Braking Resonator (boosts rich throaty drone on decel)
+    const decelBp = ctx.createBiquadFilter();
+    decelBp.type = 'bandpass';
+    decelBp.frequency.value = 240;
+    decelBp.Q.value = 2.4;
+    const decelGain = ctx.createGain();
+    decelGain.gain.value = 0;
+    postTrim.connect(decelBp).connect(decelGain).connect(out);
+
+    // Path B: Snarling Upper-Mid Bite & Exhaust Formants (opens dynamically with load)
+    const biteBp = ctx.createBiquadFilter();
+    biteBp.type = 'bandpass';
+    biteBp.frequency.value = 1400;
+    biteBp.Q.value = 1.1;
+    const biteGain = ctx.createGain();
+    biteGain.gain.value = 0.08;
+    postTrim.connect(biteBp).connect(biteGain).connect(out);
 
     const formants = preset.formants.map(([f, q, g]) => {
       const bp = ctx.createBiquadFilter();
@@ -171,27 +286,12 @@ export class EngineAudio {
       bp.frequency.value = f;
       bp.Q.value = q;
       const gg = ctx.createGain();
-      gg.gain.value = g * 0.35;
-      return { bp, gg, base: f };
+      gg.gain.value = g * 0.25;
+      postTrim.connect(bp).connect(gg).connect(out);
+      return { bp, gg, base: f, baseGain: g };
     });
 
-    const body = ctx.createGain();
-    body.gain.value = 0.9;
-
-    osc.connect(oscGain).connect(shaper);
-    half.connect(halfGain).connect(shaper);
-    sub.connect(subGain).connect(shaper);
-    if (buzz) buzz.connect(buzzGain).connect(shaper);
-    shaper.connect(lp);
-    lp.connect(body);
-    for (const fm of formants) {
-      lp.connect(fm.bp);
-      fm.bp.connect(fm.gg);
-      fm.gg.connect(out);
-    }
-    body.connect(out);
-
-    // lope amplitude modulation at idle
+    // Lope & overrun burble LFO
     const lopeLfo = ctx.createOscillator();
     lopeLfo.type = 'sine';
     lopeLfo.frequency.value = 7.5;
@@ -199,14 +299,14 @@ export class EngineAudio {
     lopeDepth.gain.value = 0;
     lopeLfo.connect(lopeDepth).connect(oscGain.gain);
 
-    // intake / exhaust noise
+    // Intake roar & exhaust turbulence noise
     const intake = ctx.createBufferSource();
     intake.buffer = this.noise;
     intake.loop = true;
     const intakeBp = ctx.createBiquadFilter();
     intakeBp.type = 'bandpass';
-    intakeBp.frequency.value = 900;
-    intakeBp.Q.value = 0.9;
+    intakeBp.frequency.value = 950;
+    intakeBp.Q.value = 1.1;
     const intakeGain = ctx.createGain();
     intakeGain.gain.value = 0;
     intake.connect(intakeBp).connect(intakeGain).connect(out);
@@ -216,12 +316,12 @@ export class EngineAudio {
     exh.loop = true;
     const exhLp = ctx.createBiquadFilter();
     exhLp.type = 'lowpass';
-    exhLp.frequency.value = 320;
+    exhLp.frequency.value = 340;
     const exhGain = ctx.createGain();
     exhGain.gain.value = 0;
     exh.connect(exhLp).connect(exhGain).connect(out);
 
-    // turbo
+    // Turbo spool
     let turbo = null;
     if (preset.turbo) {
       const tOsc = ctx.createOscillator();
@@ -239,7 +339,7 @@ export class EngineAudio {
       tOsc.connect(tGain);
       tOsc2.connect(tGain);
       tGain.connect(tBp).connect(out);
-      // whistle noise
+
       const wN = ctx.createBufferSource();
       wN.buffer = this.noise;
       wN.loop = true;
@@ -250,6 +350,7 @@ export class EngineAudio {
       const wGain = ctx.createGain();
       wGain.gain.value = 0;
       wN.connect(wBp).connect(wGain).connect(out);
+
       turbo = { tOsc, tOsc2, tGain, wN, wBp, wGain };
       tOsc.start(t);
       tOsc2.start(t);
@@ -257,6 +358,7 @@ export class EngineAudio {
     }
 
     osc.start(t);
+    upper.start(t);
     half.start(t);
     sub.start(t);
     if (buzz) buzz.start(t);
@@ -264,7 +366,13 @@ export class EngineAudio {
     intake.start(t);
     exh.start(t);
 
-    return { out, osc, half, sub, buzz, oscGain, halfGain, lp, formants, lopeLfo, lopeDepth, intakeBp, intakeGain, exhLp, exhGain, turbo, sources: [osc, half, sub, buzz, lopeLfo, intake, exh, turbo && turbo.tOsc, turbo && turbo.tOsc2, turbo && turbo.wN].filter(Boolean) };
+    return {
+      out, osc, upper, half, sub, buzz,
+      oscGain, upperGain, halfGain, preDrive, postTrim,
+      lp, decelBp, decelGain, biteBp, biteGain, formants,
+      lopeLfo, lopeDepth, intakeBp, intakeGain, exhLp, exhGain, turbo,
+      sources: [osc, upper, half, sub, buzz, lopeLfo, intake, exh, turbo && turbo.tOsc, turbo && turbo.tOsc2, turbo && turbo.wN].filter(Boolean),
+    };
   }
 
   stopVoice(voice, fade = 0.25) {
@@ -280,13 +388,13 @@ export class EngineAudio {
 
   setPreset(preset) {
     this.preset = preset;
+    this.nodesPreset = preset.id;
     if (!this.ctx) return;
     if (this.nodes) this.stopVoice(this.nodes, 0.2);
     this.nodes = this.buildVoice(preset);
-    if (this.running) this.nodes.out.gain.setTargetAtTime(1, this.ctx.currentTime, 0.08);
+    if (this.running) this.nodes.out.gain.setTargetAtTime(0.55, this.ctx.currentTime, 0.08);
   }
 
-  /** Starter motor + catch. Resolves when the engine has caught. */
   async start(preset) {
     await this.resume();
     this.preset = preset;
@@ -300,7 +408,6 @@ export class EngineAudio {
     this.running = true;
 
     if (preset.turbine) {
-      // turbine spin-up whine instead of a starter
       const o = ctx.createOscillator();
       o.type = 'sawtooth';
       o.frequency.setValueAtTime(80, t);
@@ -316,11 +423,10 @@ export class EngineAudio {
       o.connect(bp).connect(g).connect(this.master);
       o.start(t); o.stop(t + 1.9);
       this.nodes.out.gain.setValueAtTime(0, t);
-      this.nodes.out.gain.setTargetAtTime(1, t + 1.1, 0.25);
+      this.nodes.out.gain.setTargetAtTime(0.55, t + 1.1, 0.25);
       return 1.5;
     }
 
-    // starter: chugging pulses
     const starterDur = 0.85;
     const sq = ctx.createOscillator();
     sq.type = 'square';
@@ -354,12 +460,11 @@ export class EngineAudio {
     sn.connect(snBp).connect(snG).connect(this.master);
     sn.start(t); sn.stop(t + starterDur + 0.3);
 
-    // catch: engine comes in with a flare
     this.nodes.out.gain.setValueAtTime(0, t);
     this.nodes.out.gain.setValueAtTime(0, t + starterDur);
-    this.nodes.out.gain.linearRampToValueAtTime(1.25, t + starterDur + 0.08);
-    this.nodes.out.gain.setTargetAtTime(1, t + starterDur + 0.35, 0.2);
-    this.burst(t + starterDur + 0.02, 0.25, 180, 0.5);
+    this.nodes.out.gain.linearRampToValueAtTime(0.95, t + starterDur + 0.08);
+    this.nodes.out.gain.setTargetAtTime(0.55, t + starterDur + 0.35, 0.2);
+    this.burst(t + starterDur + 0.02, 0.25, 180, 0.45);
     return starterDur + 0.1;
   }
 
@@ -369,11 +474,9 @@ export class EngineAudio {
     const t = this.ctx.currentTime;
     this.nodes.out.gain.cancelScheduledValues(t);
     this.nodes.out.gain.setTargetAtTime(0, t, 0.18);
-    // shutdown shudder
     if (!this.preset.turbine) this.burst(t + 0.15, 0.18, 90, 0.35);
   }
 
-  /** Short filtered noise burst (pops, catches, shutdown). */
   burst(when, dur, tone, level) {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
@@ -386,7 +489,7 @@ export class EngineAudio {
     bp.Q.value = 1.2;
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.value = 1800;
+    lp.frequency.value = 2000;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, when);
     g.gain.exponentialRampToValueAtTime(Math.max(0.001, level), when + 0.006);
@@ -399,21 +502,33 @@ export class EngineAudio {
   pop(strength) {
     const p = this.preset;
     const t = this.ctx.currentTime + Math.random() * 0.02;
-    const level = (0.35 + Math.random() * 0.45) * strength;
+    const level = (0.30 + Math.random() * 0.42) * strength;
     this.burst(t, 0.05 + Math.random() * 0.07, p.popTone, level);
     if (Math.random() < 0.35) this.burst(t + 0.05 + Math.random() * 0.06, 0.04, p.popTone * 1.2, level * 0.6);
   }
 
-  shiftBark(up) {
+  /**
+   * Shift event audio:
+   * - upshift: brief ignition-cut dip + shift bark
+   * - downshift / kickdown: crisp rev-match throttle blip (brief bite/drive surge + throaty bark)
+   */
+  shiftBark(up, kickdown = false) {
     if (!this.ctx || !this.running) return;
     const t = this.ctx.currentTime;
-    this.burst(t + 0.02, up ? 0.07 : 0.05, this.preset.popTone * 0.8, up ? (this.sport ? 0.55 : 0.3) : 0.25);
+    const tone = this.preset.popTone * (up ? 0.85 : 1.05);
+    const lvl = up ? (this.sport ? 0.50 : 0.28) : (kickdown ? 0.45 : (this.sport ? 0.42 : 0.30));
+    this.burst(t + 0.015, up ? 0.07 : 0.09, tone, lvl);
+
     if (this.nodes) {
-      // brief ignition cut dip
       const g = this.nodes.out.gain;
       g.cancelScheduledValues(t);
-      g.setTargetAtTime(up ? 0.25 : 0.6, t, 0.01);
-      g.setTargetAtTime(1, t + (up ? 0.09 : 0.05), 0.03);
+      if (up) {
+        g.setTargetAtTime(0.28, t, 0.01);
+        g.setTargetAtTime(0.85, t + 0.085, 0.03);
+      } else {
+        // Rev-match blip: briefly spike throttle-like bite & drive for ~120 ms
+        this.blipTimer = kickdown ? 0.14 : 0.12;
+      }
     }
   }
 
@@ -438,7 +553,6 @@ export class EngineAudio {
       src.start(t, Math.random());
       src.stop(t + 0.05);
     }
-    // pshhh
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
     const hp = ctx.createBiquadFilter();
@@ -455,7 +569,7 @@ export class EngineAudio {
 
   /**
    * Per-frame parameter update.
-   * s: { rpm, throttle, running, dt, speedKmh }
+   * s: { rpm, throttle, decel, running, dt, speedKmh }
    */
   update(s) {
     if (!this.ctx || !this.nodes || !this.preset) return;
@@ -464,75 +578,96 @@ export class EngineAudio {
     const ctx = this.ctx;
     const t = ctx.currentTime;
     const rpm = Math.max(0, s.rpm);
-    const rev = rpm / 60; // revolutions per second
+    const rev = rpm / 60;
     const firing = rev * p.firingPerRev;
-    const thr = s.throttle;
+    const rawThr = clamp(s.throttle || 0, 0, 1);
+    const decel = clamp(s.decel || 0, 0, 1);
 
-    const smooth = 0.025;
+    // Downshift rev-match blip temporarily adds crisp throttle bite
+    if (this.blipTimer > 0) this.blipTimer = Math.max(0, this.blipTimer - s.dt);
+    const thr = this.blipTimer > 0 ? Math.max(rawThr, 0.72) : rawThr;
+
+    const smooth = 0.022;
     v.osc.frequency.setTargetAtTime(Math.max(8, firing), t, smooth);
+    v.upper.frequency.setTargetAtTime(Math.max(16, firing * 2.0), t, smooth);
     v.half.frequency.setTargetAtTime(Math.max(4, firing * 0.5), t, smooth);
     v.sub.frequency.setTargetAtTime(Math.max(10, p.turbine ? rev * 0.5 : rev), t, smooth);
     if (v.buzz) v.buzz.frequency.setTargetAtTime(Math.max(8, firing * 2.01), t, smooth);
 
-    const { rpmN, cutoff, level } = computeAudioParams(p, rpm, thr);
+    const ap = computeAudioParams(p, rpm, thr, decel, this.sport);
 
-    // load opens the exhaust: closed throttle stays warm/muffled, open throttle roars
-    v.lp.frequency.setTargetAtTime(cutoff, t, 0.035);
+    // Dynamic saturation & harmonic crossfade
+    v.preDrive.gain.setTargetAtTime(ap.preDrive, t, 0.035);
+    v.postTrim.gain.setTargetAtTime(ap.postTrim, t, 0.035);
+    v.upperGain.gain.setTargetAtTime(ap.upperGain, t, 0.035);
+
+    // Dual-path exhaust filters (Warm Body + Engine-Braking Resonator + Snarling Bite)
+    v.lp.frequency.setTargetAtTime(ap.bodyCutoff, t, 0.035);
+    v.decelBp.frequency.setTargetAtTime(ap.decelFreq, t, 0.045);
+    v.decelGain.gain.setTargetAtTime(ap.decelGain, t, 0.05);
+    v.biteBp.frequency.setTargetAtTime(ap.biteFreq, t, 0.035);
+    v.biteGain.gain.setTargetAtTime(ap.biteGain, t, 0.035);
+
+    // Formants: warmer on decel, sharper and more prominent under load
     for (const fm of v.formants) {
-      fm.bp.frequency.setTargetAtTime(fm.base * (1 + rpmN * 0.32 + thr * 0.12), t, 0.05);
+      fm.bp.frequency.setTargetAtTime(fm.base * (1 + ap.rpmN * 0.34 + thr * 0.14), t, 0.05);
+      fm.gg.gain.setTargetAtTime(fm.baseGain * (0.14 + 0.28 * thr + 0.08 * decel), t, 0.045);
     }
 
-    // level: idle & cruise calm, coasting quiet, acceleration loud
     if (this.running && s.running) {
-      v.out.gain.setTargetAtTime(level, t, 0.045);
+      v.out.gain.setTargetAtTime(ap.level, t, 0.045);
     }
 
-    // lope only near idle and light throttle
-    const lopeAmt = p.lope * Math.max(0, 1 - rpmN * 4) * (1 - thr * 0.6) * 0.35;
-    v.lopeDepth.gain.setTargetAtTime(lopeAmt, t, 0.1);
-    v.lopeLfo.frequency.setTargetAtTime(Math.max(3, rev * 0.5), t, 0.1);
+    // Lope at idle + subtle throaty overrun burble on deceleration (stronger in Sport)
+    const idleLope = p.lope * Math.max(0, 1 - ap.rpmN * 4) * (1 - thr * 0.6) * 0.35;
+    const overrunBurble = !p.turbine && decel > 0.2 && ap.rpmN > 0.2
+      ? decel * (this.sport ? 0.22 : 0.11) * (0.5 + p.pops * 0.5)
+      : 0;
+    v.lopeDepth.gain.setTargetAtTime(idleLope + overrunBurble, t, 0.08);
+    v.lopeLfo.frequency.setTargetAtTime(overrunBurble > idleLope ? (11 + ap.rpmN * 9) : Math.max(3, rev * 0.5), t, 0.08);
 
-    // half-order fades as revs climb
-    v.halfGain.gain.setTargetAtTime(p.wave.half * 0.35 * (1 - rpmN * 0.5) * (0.7 + thr * 0.5), t, 0.08);
+    // Half-order rumble stays present on decel for mechanical weight
+    v.halfGain.gain.setTargetAtTime(p.wave.half * 0.36 * (1 - ap.rpmN * 0.42) * (0.72 + thr * 0.45 + decel * 0.35), t, 0.07);
 
-    v.intakeGain.gain.setTargetAtTime(p.intake * (0.05 + thr * 0.35) * (0.3 + rpmN), t, 0.05);
-    v.intakeBp.frequency.setTargetAtTime(500 + rpmN * 2200, t, 0.06);
-    v.exhGain.gain.setTargetAtTime(p.exhaustNoise * (0.12 + thr * 0.3 + rpmN * 0.2), t, 0.05);
-    v.exhLp.frequency.setTargetAtTime(200 + rpmN * 500 + thr * 300, t, 0.06);
+    // Intake roar & exhaust turbulence
+    v.intakeGain.gain.setTargetAtTime(ap.intakeGain, t, 0.04);
+    v.intakeBp.frequency.setTargetAtTime(550 + ap.rpmN * 2400 + thr * 400, t, 0.05);
+    v.exhGain.gain.setTargetAtTime(p.exhaustNoise * (0.16 + thr * 0.28 + decel * 0.20 + ap.rpmN * 0.18), t, 0.05);
+    v.exhLp.frequency.setTargetAtTime(220 + ap.rpmN * 520 + thr * 400, t, 0.05);
 
-    // turbo spool with lag
+    // Turbo spool with lag
     if (v.turbo) {
-      const targetBoost = this.running ? Math.min(1, Math.pow(rpmN, 1.3) * (0.25 + thr * 0.95)) * (p.turbine ? 0.8 : 1) : 0;
-      const lag = targetBoost > this.boost ? 1.6 : 4.0;
+      const targetBoost = this.running ? Math.min(1, Math.pow(ap.rpmN, 1.25) * (0.20 + thr * 1.0)) * (p.turbine ? 0.8 : 1) : 0;
+      const lag = targetBoost > this.boost ? 1.8 : 4.2;
       this.boost += (targetBoost - this.boost) * Math.min(1, s.dt * lag);
-      const f = 900 + this.boost * 4200 + rpmN * 800;
-      v.turbo.tOsc.frequency.setTargetAtTime(f, t, 0.05);
-      v.turbo.tOsc2.frequency.setTargetAtTime(f * 1.5, t, 0.05);
-      v.turbo.wBp.frequency.setTargetAtTime(f * 1.2, t, 0.05);
-      const audible = p.turbine ? 0.05 : 0.07;
-      v.turbo.tGain.gain.setTargetAtTime(audible * this.boost * this.boost, t, 0.06);
-      v.turbo.wGain.gain.setTargetAtTime(0.05 * this.boost, t, 0.06);
+      const f = 950 + this.boost * 4300 + ap.rpmN * 850;
+      v.turbo.tOsc.frequency.setTargetAtTime(f, t, 0.045);
+      v.turbo.tOsc2.frequency.setTargetAtTime(f * 1.5, t, 0.045);
+      v.turbo.wBp.frequency.setTargetAtTime(f * 1.2, t, 0.045);
+      const audible = p.turbine ? 0.055 : 0.085;
+      v.turbo.tGain.gain.setTargetAtTime(audible * this.boost * this.boost, t, 0.05);
+      v.turbo.wGain.gain.setTargetAtTime(0.06 * this.boost, t, 0.05);
     }
 
-    // lift-off detection: tracks recent peak load so smooth 130 ms release still triggers once on real lift-off
+    // Lift-off overrun crackles & BOV flutter (using rawThr so rev-match blips don't self-trigger pops)
     if (this.popCooldown > 0) this.popCooldown = Math.max(0, this.popCooldown - s.dt);
-    if (thr > this.peakLoad) this.peakLoad = thr;
+    if (rawThr > this.peakLoad) this.peakLoad = rawThr;
     else this.peakLoad *= Math.exp(-s.dt / 0.55);
 
-    const sharpLift = this.lastThrottle - thr > 0.30 && this.lastThrottle > 0.45;
-    const smoothLift = this.peakLoad > 0.52 && thr < 0.14;
+    const sharpLift = this.lastThrottle - rawThr > 0.30 && this.lastThrottle > 0.45;
+    const smoothLift = this.peakLoad > 0.52 && rawThr < 0.14;
     if (this.running && this.popCooldown <= 0 && (sharpLift || smoothLift)) {
-      if (p.turbo && !p.turbine && this.boost > 0.35) this.bovFlutter();
-      if (p.pops > 0 && rpm > p.redline * 0.36) {
-        this.popQueue = Math.round((2 + Math.random() * 2.5) * p.pops * (this.sport ? 1.35 : 0.65));
-        this.popStrength = p.pops * (this.sport ? 1.15 : 0.65) * Math.min(1, rpmN + 0.25);
+      if (p.turbo && !p.turbine && this.boost > 0.32) this.bovFlutter();
+      if (p.pops > 0 && rpm > p.redline * 0.35) {
+        this.popQueue = Math.round((2 + Math.random() * 2.5) * p.pops * (this.sport ? 1.4 : 0.7));
+        this.popStrength = p.pops * (this.sport ? 1.15 : 0.65) * Math.min(1, ap.rpmN + 0.25);
         this.popTimer = 0.05;
       }
       if (p.turbo && !p.turbine && this.sport) this.popQueue = (this.popQueue || 0) + 2;
       this.peakLoad = 0;
       this.popCooldown = 1.1;
     }
-    this.lastThrottle = thr;
+    this.lastThrottle = rawThr;
 
     if (this.popQueue > 0) {
       this.popTimer -= s.dt;

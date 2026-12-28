@@ -99,10 +99,10 @@ const at = (trace, tSec) => trace.reduce((best, p) => Math.abs(p.t - tSec) < Mat
   assert.ok(hardAccel.load > 0.75, 'hard accel load high: ' + hardAccel.load);
   assert.ok(hardAccel.level > 0.80, 'hard accel audio loud: ' + hardAccel.level);
   assert.ok(after250ms.load < 0.35, 'load drops sharply within 250ms of lift-off: ' + after250ms.load);
-  assert.ok(after250ms.level < hardAccel.level * 0.65, 'audio level drops sharply within 250ms');
+  assert.ok(after250ms.level < hardAccel.level * 0.80, 'audio level drops promptly within 250ms');
   assert.ok(after500ms.load < 0.16, 'load settled near cruise within 500ms: ' + after500ms.load);
   assert.ok(cruise.load < 0.12, 'steady 80 km/h cruise load stays low: ' + cruise.load);
-  assert.ok(cruise.level < 0.38, 'steady 80 km/h cruise audio stays calm: ' + cruise.level);
+  assert.ok(cruise.level >= 0.44 && cruise.level <= 0.62, 'steady 80 km/h cruise audio stays clearly audible & calm: ' + cruise.level);
   assert.ok(Math.abs(cruise.speedKmh - 80) < 2.0, 'fused speed anchored accurately to 80 km/h: ' + cruise.speedKmh);
 }
 
@@ -430,4 +430,104 @@ const maxJump = (trace, tA, tB) => {
 }
 
 console.log('ALL TUNNEL SCENARIOS PASSED');
+
+// ---------------- Sound design & gearbox dynamics ----------------
+
+// D) Automatic kickdown on hard acceleration from low RPM in a higher gear
+{
+  const d = new Drivetrain(v8, 'comfort');
+  // Cruise up into 4th gear at ~95 km/h then settle to 75 km/h in 4th (~2160 RPM, ~32% redline)
+  d.gear = 4;
+  d.rpm = 2160;
+  d.running = true;
+  d.prevSpeed = 75;
+  let kicked = false;
+  let gearAfter = 4;
+  let peakRpm = 0;
+  for (let i = 0; i < 45; i++) {
+    const rpm = d.update(1 / 60, 75 + i * 0.08, 0.85, true, 3.2);
+    const evs = d.takeEvents();
+    if (evs.includes('kickdown')) kicked = true;
+    gearAfter = d.gear;
+    peakRpm = Math.max(peakRpm, rpm);
+  }
+  console.log('D) Kickdown:', { kicked, gearAfter, peakRpm: Math.round(peakRpm) });
+  assert.ok(kicked, 'D: kickdown triggered on hard throttle from low RPM in 4th');
+  assert.ok(gearAfter <= 3, 'D: dropped at least 1 gear (to ' + gearAfter + ')');
+  assert.ok(peakRpm > 3400, 'D: RPM jumped immediately into powerband: ' + peakRpm);
+}
+
+// E) Audible rev-matched downshift blips during braking 110 -> 25 km/h
+{
+  const d = new Drivetrain(v8, 'sport');
+  d.gear = 5;
+  d.rpm = 3400;
+  d.running = true;
+  d.prevSpeed = 110;
+  let speed = 110;
+  const downshifts = [];
+  let maxDecel = 0;
+  for (let i = 0; i < 60 * 6; i++) {
+    speed = Math.max(25, speed - (14.2 / 60)); // ~ -3.9 m/s^2 braking
+    const rpm = d.update(1 / 60, speed, 0, true, -3.9);
+    maxDecel = Math.max(maxDecel, d.decelAmount);
+    for (const ev of d.takeEvents()) {
+      if (ev === 'downshift') downshifts.push({ gear: d.gear, speed: Math.round(speed), rpm: Math.round(rpm) });
+    }
+  }
+  console.log('E) Braking downshifts:', { count: downshifts.length, downshifts, maxDecel: +maxDecel.toFixed(2) });
+  assert.ok(downshifts.length >= 2, 'E: multiple rev-matched downshifts during braking: ' + downshifts.length);
+  assert.ok(maxDecel > 0.75, 'E: strong engine-braking decel signal: ' + maxDecel);
+}
+
+// F) Spectral/harmonic intensity under load + clearly audible engine braking on decel
+{
+  const decelP = computeAudioParams(v8, 3600, 0.0, 0.85, true);
+  const cruiseP = computeAudioParams(v8, 3200, 0.08, 0.0, false);
+  const loadP = computeAudioParams(v8, 3600, 0.95, 0.0, true);
+  console.log('F) Timbre vs Volume:', {
+    decel: { level: +decelP.level.toFixed(2), preDrive: +decelP.preDrive.toFixed(2), bite: +decelP.biteGain.toFixed(2), decelRes: +decelP.decelGain.toFixed(2) },
+    cruise: { level: +cruiseP.level.toFixed(2), preDrive: +cruiseP.preDrive.toFixed(2), bite: +cruiseP.biteGain.toFixed(2) },
+    load: { level: +loadP.level.toFixed(2), preDrive: +loadP.preDrive.toFixed(2), upper: +loadP.upperGain.toFixed(2), bite: +loadP.biteGain.toFixed(2) },
+  });
+  assert.ok(decelP.level >= 0.48, 'F: deceleration stays clearly audible (not near-silent): ' + decelP.level);
+  assert.ok(decelP.decelGain > 0.35, 'F: hollow engine-braking resonance active on decel: ' + decelP.decelGain);
+  assert.ok(loadP.preDrive > cruiseP.preDrive * 3.0, 'F: saturation drive jumps >3x under load');
+  assert.ok(loadP.upperGain > cruiseP.upperGain * 4.0, 'F: upper combustion harmonics jump >4x under load');
+  assert.ok(loadP.biteGain > cruiseP.biteGain * 4.0, 'F: snarling bite filter opens >4x under load');
+  // Realistic ~5-6 dB level rise (ratio ~1.7-2.1x), NOT near-mute to blasting
+  const ratio = loadP.level / decelP.level;
+  assert.ok(ratio > 1.4 && ratio < 2.2, 'F: realistic loudness rise (not just volume knob): ' + ratio.toFixed(2));
+}
+
+// G) Accel-only mode climbs cleanly through gears on push and downshifts cleanly on braking
+{
+  const s = new Sensors();
+  const d = new Drivetrain(v8, 'sport');
+  let tMs = 9_000_000;
+  const dt = 1 / 60;
+  let maxGear = 1, maxRpm = 0, brakeDowns = 0;
+  for (let i = 0; i < 60 * 11; i++) {
+    const tSec = i * dt;
+    const now = tMs + Math.round(tSec * 1000);
+    const aFwd = tSec < 5.5 ? 2.8 : (tSec < 9.5 ? -3.0 : 0);
+    s.handleMotion({
+      acceleration: { x: 0, y: 0, z: -aFwd },
+      accelerationIncludingGravity: { x: 0, y: 9.81, z: -aFwd },
+    }, now);
+    const res = s.step(dt, 'accel', now);
+    const rpm = d.update(dt, res.speedKmh, res.load, true, res.longAccel);
+    maxGear = Math.max(maxGear, d.gear);
+    maxRpm = Math.max(maxRpm, rpm);
+    for (const ev of d.takeEvents()) {
+      if (tSec >= 5.5 && ev === 'downshift') brakeDowns++;
+    }
+  }
+  console.log('G) Accel-only dynamics:', { maxGear, maxRpm: Math.round(maxRpm), brakeDowns, endSpeed: +s.accelSpeed.toFixed(1) });
+  assert.ok(maxGear >= 2 && maxRpm > 4500, 'G: Accel-only climbs through gears with lively RPM: gear ' + maxGear + ' rpm ' + Math.round(maxRpm));
+  assert.ok(brakeDowns >= 1, 'G: Accel-only downshifts cleanly on braking: ' + brakeDowns);
+}
+
+console.log('ALL SOUND-DESIGN & GEARBOX TESTS PASSED');
+
 

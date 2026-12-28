@@ -371,12 +371,14 @@ function frame(now) {
   last = now;
   computeInputs(dt, now);
 
-  const rpm = drive.update(dt, state.speed, state.throttle, state.running);
+  const longA = state.sensor === 'demo' ? (state.brake ? -4 : 0) : sensors.longAccel;
+  const rpm = drive.update(dt, state.speed, state.throttle, state.running, longA);
   for (const ev of drive.takeEvents()) {
-    if (ev === 'upshift') audio.shiftBark(true);
-    else if (ev === 'downshift') audio.shiftBark(false);
+    if (ev === 'upshift') audio.shiftBark(true, false);
+    else if (ev === 'downshift') audio.shiftBark(false, false);
+    else if (ev === 'kickdown') audio.shiftBark(false, true);
   }
-  if (audio.ctx) audio.update({ rpm, throttle: state.throttle, running: state.running, dt, speedKmh: state.speed });
+  if (audio.ctx) audio.update({ rpm, throttle: state.throttle, decel: drive.decelAmount, running: state.running, dt, speedKmh: state.speed });
 
   drawTach(state.running || state.starting ? rpm : 0, state.throttle);
 

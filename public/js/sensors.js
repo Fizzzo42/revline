@@ -476,14 +476,19 @@ export class Sensors {
     // Deadzone (~0.20 m/s^2) so noise around 0 maps cleanly to 0
     this.longAccel = applyDeadzone(this.filteredLong, 0.20);
 
-    // Accel-only velocity integration (used when mode === 'accel' or no GPS lock)
-    let v = this.accelSpeed / 3.6 + this.longAccel * dt;
+    // Accel-only velocity integration (used when mode === 'accel' or no GPS lock).
+    // Give lively RPM climb through the gears on positive accel and clean downshift sweeps on braking;
+    // only bleed gently when coasting near zero accel so decay never fights active acceleration.
+    const gain = this.longAccel > 0 ? 1.45 : 1.25;
+    let v = this.accelSpeed / 3.6 + this.longAccel * gain * dt;
     if (this.tunnel) {
       // dead-reckoning owns speed in tunnels
     } else if (gpsFresh) {
-      v += ((this.gpsSpeed / 3.6) - v) * (1 - Math.exp(-dt / 1.2));
-    } else {
-      v *= Math.exp(-dt * 0.18);
+      v += ((this.gpsSpeed / 3.6) - v) * (1 - Math.exp(-dt / 2.2));
+    } else if (Math.abs(this.longAccel) < 0.05) {
+      // Gentle coasting decay only when neither accelerating nor braking
+      v *= Math.exp(-dt / 8.0);
+      if (v < 1.4) { v *= Math.exp(-dt / 0.35); if (v < 0.15) v = 0; }
     }
     this.accelSpeed = clamp(v, 0, 70) * 3.6;
   }
