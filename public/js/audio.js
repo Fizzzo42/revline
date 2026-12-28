@@ -128,6 +128,21 @@ function upperWave(ctx, preset) {
   return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
 }
 
+/** 0.4 s of digital silence as a WAV data URI. */
+function silentWavUrl() {
+  const sampleRate = 8000, samples = 3200;
+  const bytes = new Uint8Array(44 + samples * 2);
+  const dv = new DataView(bytes.buffer);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); dv.setUint32(4, 36 + samples * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, sampleRate, true); dv.setUint32(28, sampleRate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  str(36, 'data'); dv.setUint32(40, samples * 2, true);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return 'data:audio/wav;base64,' + btoa(bin);
+}
+
 export class EngineAudio {
   constructor() {
     this.ctx = null;
@@ -149,7 +164,14 @@ export class EngineAudio {
 
   ensure() {
     if (this.ctx) return;
-    this.ctx = new AC({ latencyHint: 'interactive' });
+    try {
+      this.ctx = new AC({ latencyHint: 'interactive' });
+    } catch (e) {
+      this.ctx = new AC(); // older WebKit rejects the options dictionary
+    }
+    this.ctx.addEventListener('statechange', () => {
+      if (this.onStateChange) this.onStateChange(this.ctx.state);
+    });
     const ctx = this.ctx;
 
     this.master = ctx.createGain();
@@ -177,10 +199,83 @@ export class EngineAudio {
   }
 
   async resume() {
-    this.ensure();
-    if (this.ctx.state !== 'running') {
+    this.unlock();
+    if (this.ctx && this.ctx.state !== 'running') {
       try { await this.ctx.resume(); } catch (e) { /* ignore */ }
     }
+  }
+
+  /**
+   * iOS audio session: by default Web Audio is "ambient" and the iPhone Ring/Silent switch mutes it.
+   * Switching the session to "playback" lets the engine play even with the silent switch on (iOS 17+).
+   */
+  setPlaybackSession() {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.audioSession && navigator.audioSession.type !== 'playback') {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch (e) { /* not supported */ }
+  }
+
+  /**
+   * Silent looping <audio> element (HTMLMediaElement). Playing media during the tap switches the iOS
+   * audio session to playback on older iOS versions that lack navigator.audioSession.
+   */
+  playSilentLoop() {
+    try {
+      if (!this.silentEl) {
+        const el = document.createElement('audio');
+        el.setAttribute('playsinline', '');
+        el.setAttribute('webkit-playsinline', '');
+        el.preload = 'auto';
+        el.loop = true;
+        el.src = silentWavUrl();
+        el.style.display = 'none';
+        document.body.appendChild(el);
+        this.silentEl = el;
+      }
+      const p = this.silentEl.play();
+      if (p && p.catch) p.catch(() => { /* retried on next gesture */ });
+    } catch (e) { /* ignore */ }
+  }
+
+  stopSilentLoop() {
+    try { if (this.silentEl) this.silentEl.pause(); } catch (e) { /* ignore */ }
+  }
+
+  /**
+   * MUST be called synchronously inside a user gesture (touchend/click/pointerdown), before any await.
+   * Creates and resumes the AudioContext and unlocks playback on iOS (silent switch, gesture rules).
+   */
+  unlock() {
+    this.setPlaybackSession();
+    this.playSilentLoop();
+    this.ensure();
+    const ctx = this.ctx;
+    if (ctx.state !== 'running') {
+      try { const p = ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ }
+    }
+    // Play a silent 1-sample buffer: the classic iOS Web Audio unlock.
+    try {
+      const b = ctx.createBuffer(1, 1, 22050);
+      const s = ctx.createBufferSource();
+      s.buffer = b;
+      s.connect(ctx.destination);
+      s.start(0);
+    } catch (e) { /* ignore */ }
+    return ctx;
+  }
+
+  get state() { return this.ctx ? this.ctx.state : 'none'; }
+
+  /** Try to recover from iOS interruptions (calls, Siri, lock screen, background tab). */
+  recover() {
+    if (!this.ctx || !this.running) return;
+    this.setPlaybackSession();
+    if (this.ctx.state !== 'running') {
+      try { const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ }
+    }
+    if (this.silentEl && this.silentEl.paused) this.playSilentLoop();
   }
 
   setVolume(v) {
@@ -470,6 +565,7 @@ export class EngineAudio {
 
   stop() {
     this.running = false;
+    this.stopSilentLoop();
     if (!this.ctx || !this.nodes) return;
     const t = this.ctx.currentTime;
     this.nodes.out.gain.cancelScheduledValues(t);

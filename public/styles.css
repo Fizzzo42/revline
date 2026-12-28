@@ -68,6 +68,7 @@ button, select, input { font: inherit; color: inherit; }
   background: var(--panel); border: 1px solid var(--line); border-radius: 22px;
   padding: 16px; display: flex; flex-direction: column; gap: 12px;
 }
+.controls > * { order: 0; }
 .ignition {
   position: relative; align-self: center; width: 132px; height: 132px; border-radius: 50%;
   border: 3px solid #3a4356; background: radial-gradient(circle at 50% 35%, #2a3140, #12161e);
@@ -99,7 +100,16 @@ input[type="range"] { width: 100%; accent-color: var(--amber); height: 40px; }
 .pedal, .brake {
   border-radius: 16px; border: 2px solid var(--line); font-weight: 800; letter-spacing: 0.1em; cursor: pointer;
   touch-action: none; min-height: 84px;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
+button, .seg button, .ignition { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.toast {
+  position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  z-index: 50; max-width: min(92vw, 460px); padding: 12px 16px; border-radius: 14px;
+  background: #2a1d08; border: 1px solid #7a5a16; color: #ffd98a; font-weight: 700; font-size: 15px;
+  box-shadow: 0 8px 30px rgba(0,0,0,0.5); text-align: center;
+}
+.toast[hidden] { display: none; }
 .pedal { flex: 2; background: linear-gradient(180deg, #3a2a10, #221a0c); color: var(--amber); font-size: 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .pedal small { font-size: 12px; letter-spacing: 0.06em; color: #c9a15a; font-weight: 600; }
 .brake { flex: 1; background: #1c1416; color: #ff8a80; font-size: 15px; }
@@ -117,6 +127,15 @@ input[type="range"] { width: 100%; accent-color: var(--amber); height: 40px; }
   .bars { grid-column: 1; }
   .ignition { width: 104px; height: 104px; }
   .top { padding: 8px 12px; }
+  #tach { max-height: 34vh; width: min(100%, 34vh); }
+  /* Phones: put the sensor choice (Demo) and the pedals right under Ignition so Demo works without scrolling */
+  .controls > .ignition { order: 1; }
+  .controls > .sensor-field { order: 2; }
+  .controls > .pedals { order: 3; }
+  .controls > .engine-field { order: 4; }
+  .controls > .mode-field { order: 5; }
+  .controls > .row { order: 6; }
+  .controls > .volume-field { order: 7; }
 }
 /* Short landscape phones */
 @media (max-height: 480px) and (orientation: landscape) {

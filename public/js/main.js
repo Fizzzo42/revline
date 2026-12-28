@@ -117,25 +117,70 @@ $('fullscreen').addEventListener('click', async () => {
   } catch (e) { /* not supported (iPhone Safari) */ }
 });
 
+// ---------------- Audio unlock & status toast ----------------
+let toastTimer = 0;
+function toast(text, sticky = false) {
+  const el = $('toast');
+  if (!text) { el.hidden = true; return; }
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  if (!sticky) toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
+}
+function refreshAudioToast() {
+  if (!state.running && !state.starting) return;
+  const st = audio.state;
+  if (st !== 'running' && st !== 'none') toast('🔇 Sound is paused by iOS. Tap anywhere to turn sound on.', true);
+  else if ($('toast').dataset.audio === '1') toast('');
+  $('toast').dataset.audio = st !== 'running' ? '1' : '0';
+}
+audio.onStateChange = () => refreshAudioToast();
+
+// Unlock audio synchronously inside the gesture (iOS drops the gesture after any await / permission prompt).
+function unlockAudio() {
+  try { audio.unlock(); } catch (e) { /* reported by refreshAudioToast */ }
+}
+for (const evName of ['touchend', 'pointerdown', 'click']) {
+  $('ignition').addEventListener(evName, () => { if (!state.running) unlockAudio(); }, { passive: true });
+}
+// Recover from iOS interruptions on any later touch, and when returning to the page.
+for (const evName of ['touchend', 'pointerdown', 'click']) {
+  window.addEventListener(evName, () => { if (audio.running) { audio.recover(); setTimeout(refreshAudioToast, 250); } }, { passive: true });
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && audio.running) { audio.recover(); setTimeout(refreshAudioToast, 300); } });
+window.addEventListener('pageshow', () => { if (audio.running) audio.recover(); });
+setInterval(() => { if (audio.running && audio.ctx && audio.ctx.state !== 'running') { audio.recover(); refreshAudioToast(); } }, 1500);
+
 // Ignition
 $('ignition').addEventListener('click', async () => {
   if (state.starting) return;
   if (state.running) {
     state.running = false;
     audio.stop();
+    toast('');
     $('ignition').classList.remove('on');
     $('ignition').querySelector('.lbl').textContent = 'IGNITION';
     return;
   }
   state.starting = true;
+  unlockAudio();
   $('ignition').classList.add('starting');
   // request sensors inside the user gesture
   if (state.sensor === 'auto' || state.sensor === 'accel') sensors.enableMotion();
   if (state.sensor !== 'demo') sensors.startGps();
   audio.setVolume(state.volume);
   audio.setSport(state.mode === 'sport');
-  const wait = await audio.start(state.preset);
-  audio.nodesPreset = state.preset.id;
+  let wait = 1.0;
+  try {
+    wait = await audio.start(state.preset);
+    audio.nodesPreset = state.preset.id;
+  } catch (e) {
+    state.starting = false;
+    $('ignition').classList.remove('starting');
+    toast('Could not start engine sound: ' + (e && e.message ? e.message : e), true);
+    return;
+  }
+  setTimeout(refreshAudioToast, 400);
   const t0 = performance.now();
   const crank = () => {
     const el = (performance.now() - t0) / 1000;
@@ -154,29 +199,53 @@ $('ignition').addEventListener('click', async () => {
   crank();
 });
 
-// Pedal
+// Pedals: pointer + touch events. iOS Safari can cancel pointer streams (scroll, callout, multi-touch),
+// so each pedal tracks its own active pointer/touch ids and only releases when all of them are gone.
+function bindHold(el, setActive) {
+  const active = new Set();
+  const refresh = () => {
+    setActive(active.size > 0);
+    el.classList.toggle('pressed', active.size > 0);
+  };
+  const add = (id, e) => { if (e && e.cancelable) e.preventDefault(); active.add(id); refresh(); if (audio.running) audio.recover(); };
+  const remove = (id) => { if (active.delete(id)) refresh(); };
+  el.addEventListener('pointerdown', (e) => {
+    add('p' + e.pointerId, e);
+    try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  });
+  el.addEventListener('pointerup', (e) => remove('p' + e.pointerId));
+  el.addEventListener('pointercancel', (e) => remove('p' + e.pointerId));
+  el.addEventListener('lostpointercapture', (e) => remove('p' + e.pointerId));
+  el.addEventListener('touchstart', (e) => { for (const t of e.changedTouches) add('t' + t.identifier, e); }, { passive: false });
+  const touchEnd = (e) => { for (const t of e.changedTouches) remove('t' + t.identifier); };
+  el.addEventListener('touchend', touchEnd);
+  el.addEventListener('touchcancel', touchEnd);
+  // mouse fallback for browsers without pointer events
+  if (!('PointerEvent' in window)) {
+    el.addEventListener('mousedown', (e) => add('m', e));
+    window.addEventListener('mouseup', () => remove('m'));
+  }
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+  // keyboard
+  el._keyDown = () => add('k');
+  el._keyUp = () => remove('k');
+  el._releaseAll = () => { active.clear(); refresh(); };
+}
 const pedal = $('pedal');
-function pedalDown(e) { if (e) e.preventDefault(); state.pedal = true; pedal.classList.add('pressed'); }
-function pedalUp() { state.pedal = false; pedal.classList.remove('pressed'); }
-pedal.addEventListener('pointerdown', pedalDown);
-window.addEventListener('pointerup', pedalUp);
-window.addEventListener('pointercancel', pedalUp);
-pedal.addEventListener('contextmenu', (e) => e.preventDefault());
-
 const brakeBtn = $('brake');
-function brakeDown(e) { if (e) e.preventDefault(); state.brake = true; brakeBtn.classList.add('pressed'); }
-function brakeUp() { state.brake = false; brakeBtn.classList.remove('pressed'); }
-brakeBtn.addEventListener('pointerdown', brakeDown);
-window.addEventListener('pointerup', brakeUp);
+bindHold(pedal, (on) => { state.pedal = on; });
+bindHold(brakeBtn, (on) => { state.brake = on; });
+// Safety: if the page loses focus while a pedal is held, release it.
+window.addEventListener('blur', () => { pedal._releaseAll(); brakeBtn._releaseAll(); });
 
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
-  if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); if (state.sensor !== 'demo' && !state.pedal) { /* pedal works in any mode as an override */ } pedalDown(); }
-  if (e.code === 'ArrowDown') { e.preventDefault(); brakeDown(); }
+  if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); pedal._keyDown(); }
+  if (e.code === 'ArrowDown') { e.preventDefault(); brakeBtn._keyDown(); }
 });
 window.addEventListener('keyup', (e) => {
-  if (e.code === 'Space' || e.code === 'ArrowUp') pedalUp();
-  if (e.code === 'ArrowDown') brakeUp();
+  if (e.code === 'Space' || e.code === 'ArrowUp') pedal._keyUp();
+  if (e.code === 'ArrowDown') brakeBtn._keyUp();
 });
 
 function updatePedalVisibility() {

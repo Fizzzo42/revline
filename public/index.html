@@ -48,12 +48,12 @@
     <section class="controls" aria-label="Controls">
       <button id="ignition" class="ignition" type="button"><span class="ring"></span><span class="lbl">IGNITION</span></button>
 
-      <label class="field">
+      <label class="field engine-field">
         <span>Engine</span>
         <select id="preset"></select>
       </label>
 
-      <div class="field">
+      <div class="field mode-field">
         <span>Drive mode</span>
         <div class="seg" id="modeSeg" role="group" aria-label="Drive mode">
           <button type="button" data-mode="comfort">Comfort</button>
@@ -61,7 +61,7 @@
         </div>
       </div>
 
-      <div class="field">
+      <div class="field sensor-field">
         <span>Sensor input</span>
         <div class="seg wrap" id="sensorSeg" role="group" aria-label="Sensor input">
           <button type="button" data-sensor="auto">Auto</button>
@@ -76,7 +76,7 @@
         <button id="fullscreen" class="btn" type="button">Fullscreen</button>
       </div>
 
-      <label class="field">
+      <label class="field volume-field">
         <span>Volume</span>
         <input id="volume" type="range" min="0" max="100" value="70" aria-label="Volume">
       </label>
@@ -87,6 +87,8 @@
       </div>
     </section>
   </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <footer class="safety">Set up Revline while parked. Keep the volume low enough to hear traffic, horns and sirens. The driver should not operate the controls while driving.</footer>
 
