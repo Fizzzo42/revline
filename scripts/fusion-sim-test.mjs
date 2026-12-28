@@ -530,4 +530,80 @@ console.log('ALL TUNNEL SCENARIOS PASSED');
 
 console.log('ALL SOUND-DESIGN & GEARBOX TESTS PASSED');
 
+// H) City driving: frequent gear changes 0 -> 50 km/h, no hunting, kickdown only on a stab
+{
+  const ids = ['muscle-v8', 'flat-six', 'v10', 'v12', 'rally-i4', 'rotary'];
+  const dt = 1 / 60;
+  const summary = {};
+  for (const mode of ['comfort', 'sport']) {
+    for (const id of ids) {
+      const p = presetById(id);
+      const d = new Drivetrain(p, mode);
+      d.running = true;
+      const ups = [];
+      let gearAt50 = 1, reversals = 0, lastDir = 0, prevGear = 1;
+      // gentle city pull: 0 -> 50 km/h at 7 km/h per s (~1.9 m/s^2), light throttle 0.3, then hold 50 for 6 s
+      for (let i = 0; i < 60 * 13.2; i++) {
+        const t = i * dt;
+        const v = Math.min(50, 7 * t);
+        const thr = v < 50 ? 0.3 : 0.08;
+        d.update(dt, v, thr, true, v < 50 ? 7 / 3.6 : 0);
+        for (const ev of d.takeEvents()) if (ev === 'upshift') ups.push(Math.round(v));
+        if (d.gear !== prevGear) {
+          const dir = Math.sign(d.gear - prevGear);
+          if (lastDir && dir !== lastDir) reversals++;
+          lastDir = dir; prevGear = d.gear;
+        }
+        if (v >= 50 && gearAt50 === 1 && t > 7.0) gearAt50 = d.gear;
+      }
+      gearAt50 = d.gear;
+      summary[mode + ' ' + id] = { gearAt50, upshiftsAt: ups, reversals };
+      const minGear = mode === 'comfort' ? 3 : 3;
+      assert.ok(gearAt50 >= minGear, 'H: ' + mode + ' ' + id + ' in gear >= ' + minGear + ' at 50 km/h, got ' + gearAt50);
+      assert.ok(ups.length >= 2, 'H: ' + mode + ' ' + id + ' multiple upshifts by 50 km/h: ' + ups.length);
+      assert.strictEqual(reversals, 0, 'H: ' + mode + ' ' + id + ' no gear hunting at steady 50 km/h');
+      if (mode === 'comfort') assert.ok(ups[0] >= 15 && ups[0] <= 24, 'H: comfort 1->2 around 16-22 km/h: ' + ups[0]);
+      else assert.ok(ups[0] >= 21 && ups[0] <= 30, 'H: sport 1->2 around 22-28 km/h: ' + ups[0]);
+    }
+  }
+  console.log('H) City 0->50 km/h:', summary);
 
+  // Steady 45 km/h with gentle throttle: stays put (no oscillation), and a gradual squeeze does not downshift
+  for (const mode of ['comfort', 'sport']) {
+    const d = new Drivetrain(presetById('v10'), mode);
+    d.running = true;
+    let changes = 0, prev = 1, gearBeforeSqueeze = 0;
+    for (let i = 0; i < 60 * 16; i++) {
+      const t = i * dt;
+      let v = Math.min(45, 8 * t), thr = v < 45 ? 0.3 : 0.08, a = v < 45 ? 2.2 : 0;
+      if (t > 10) { thr = Math.min(0.75, 0.08 + (t - 10) * 0.12); v = 45 + (t - 10) * 1.5; a = 0.4; } // gradual squeeze
+      if (t > 10 && !gearBeforeSqueeze) gearBeforeSqueeze = d.gear;
+      d.update(dt, v, thr, true, a);
+      d.takeEvents();
+      if (t > 7 && d.gear < prev) changes++;
+      prev = d.gear;
+    }
+    assert.strictEqual(changes, 0, 'H: ' + mode + ' no downshift while holding 45 or gradually squeezing throttle');
+  }
+
+  // Kickdown on a deliberate stab from a 45 km/h cruise, then no hunting afterwards
+  {
+    const d = new Drivetrain(v8, 'comfort');
+    d.running = true;
+    let kicked = false, gearAtKick = 0, downs = 0;
+    for (let i = 0; i < 60 * 12; i++) {
+      const t = i * dt;
+      let v = Math.min(45, 9 * t), thr = v < 45 ? 0.3 : 0.08, a = 0;
+      if (t >= 8) { thr = 0.9; v = 45 + (t - 8) * 11; a = 3.1; }
+      d.update(dt, v, thr, true, a);
+      for (const ev of d.takeEvents()) {
+        if (ev === 'kickdown') { kicked = true; gearAtKick = d.gear; }
+        if (t > 8.6 && (ev === 'kickdown' || ev === 'downshift')) downs++;
+      }
+    }
+    console.log('H) Stab kickdown at 45 km/h:', { kicked, gearAtKick, laterDowns: downs, endGear: d.gear });
+    assert.ok(kicked && gearAtKick === 2, 'H: stab at 45 km/h kicks 3 -> 2');
+    assert.strictEqual(downs, 0, 'H: no repeated kickdown/hunting after the stab');
+  }
+}
+console.log('ALL CITY-DRIVING GEARBOX TESTS PASSED');

@@ -17,7 +17,7 @@ export const PRESETS = [
   {
     id: 'flat-six', name: 'Flat-Six GT', tag: 'Crisp boxer howl',
     cylinders: 6, firingPerRev: 3, idle: 850, redline: 9000, limiter: 9200,
-    gears: [3.91, 2.29, 1.58, 1.19, 0.97, 0.83, 0.67], finalDrive: 3.44,
+    gears: [4.15, 2.42, 1.64, 1.21, 0.97, 0.83, 0.67], finalDrive: 3.55,
     wave: { half: 0.08, amps: [0.75, 0.55, 0.95, 0.45, 0.40, 0.85, 0.30, 0.25, 0.55, 0.20, 0.18, 0.35, 0.12, 0.22] },
     lope: 0, sub: 0.25, drive: 2.6, bright: 1.08,
     formants: [[260, 1.4, 4], [920, 2.0, 4.2], [2500, 2.5, 3.4]],
@@ -27,7 +27,7 @@ export const PRESETS = [
   {
     id: 'v10', name: 'Screaming V10', tag: 'Exotic high-rev shriek',
     cylinders: 10, firingPerRev: 5, idle: 950, redline: 9500, limiter: 9700,
-    gears: [3.15, 2.18, 1.63, 1.29, 1.03, 0.84, 0.68], finalDrive: 3.9,
+    gears: [3.45, 2.32, 1.70, 1.32, 1.04, 0.84, 0.68], finalDrive: 4.05,
     wave: { half: 0.05, amps: [0.55, 0.70, 0.45, 0.60, 0.95, 0.40, 0.35, 0.30, 0.50, 0.75, 0.25, 0.22, 0.20, 0.35, 0.45] },
     lope: 0, sub: 0.16, drive: 2.4, bright: 1.3,
     formants: [[380, 1.5, 3], [1550, 2.2, 4.8], [3600, 3.0, 3.8]],
@@ -37,7 +37,7 @@ export const PRESETS = [
   {
     id: 'v12', name: 'Italian V12', tag: 'Supercar crescendo',
     cylinders: 12, firingPerRev: 6, idle: 900, redline: 8500, limiter: 8700,
-    gears: [3.08, 2.19, 1.63, 1.29, 1.03, 0.84, 0.69], finalDrive: 3.7,
+    gears: [3.35, 2.32, 1.70, 1.32, 1.04, 0.84, 0.69], finalDrive: 3.85,
     wave: { half: 0.04, amps: [0.6, 0.5, 0.7, 0.45, 0.55, 0.9, 0.35, 0.3, 0.4, 0.3, 0.35, 0.6, 0.2, 0.25, 0.3] },
     lope: 0, sub: 0.20, drive: 2.2, bright: 1.15,
     formants: [[320, 1.3, 3.5], [1150, 2.0, 4.2], [2950, 2.8, 3.8]],
@@ -57,7 +57,7 @@ export const PRESETS = [
   {
     id: 'rotary', name: 'Rotary 13B', tag: 'Wankel brap & buzz',
     cylinders: 2, firingPerRev: 2, idle: 850, redline: 9000, limiter: 9200,
-    gears: [3.48, 2.02, 1.39, 1.00, 0.76, 0.61], finalDrive: 4.10,
+    gears: [3.62, 2.10, 1.43, 1.02, 0.77, 0.61], finalDrive: 4.20,
     wave: { half: 0.34, amps: [0.9, 0.85, 0.5, 0.7, 0.35, 0.55, 0.25, 0.4, 0.18, 0.3, 0.12, 0.22, 0.1, 0.16] },
     lope: 0.22, sub: 0.30, drive: 3.8, bright: 1.12,
     formants: [[200, 1.0, 5], [780, 1.4, 4.2], [2200, 2.0, 3.4]],
@@ -80,10 +80,35 @@ export function presetById(id) {
   return PRESETS.find((p) => p.id === id) || PRESETS[0];
 }
 
+// up / wotUp: fraction of redline at which a gear is left at light throttle and at full throttle.
+// shiftKmh: light/moderate-throttle upshift road speed when leaving gear 1, 2, 3, ... (city short-shifting).
+// The actual upshift point is the lower of the speed schedule and the RPM limit, so light throttle
+// short-shifts early in town while flooring it stretches every gear toward the redline.
 export const MODES = {
-  comfort: { up: 0.62, down: 0.32, brakeDown: 0.38, kickdownMax: 0.84, kickdownBelow: 0.54, shiftTime: 0.28, pops: 0.5, throttleGain: 0.85 },
-  sport: { up: 0.92, down: 0.42, brakeDown: 0.50, kickdownMax: 0.91, kickdownBelow: 0.62, shiftTime: 0.15, pops: 1.0, throttleGain: 1.0 },
+  comfort: { up: 0.50, wotUp: 0.86, shiftKmh: [19, 34, 51, 71, 92, 112], down: 0.30, brakeDown: 0.36, kickdownMax: 0.84, kickdownBelow: 0.54, shiftTime: 0.28, pops: 0.5, throttleGain: 0.85 },
+  sport: { up: 0.64, wotUp: 0.94, shiftKmh: [25, 43, 62, 80, 100, 120], down: 0.36, brakeDown: 0.44, kickdownMax: 0.91, kickdownBelow: 0.62, shiftTime: 0.15, pops: 1.0, throttleGain: 1.0 },
 };
+
+/** Road speed (km/h) at which `gear` reaches `rpm`. */
+export function speedAtRpm(preset, gear, rpm) {
+  const wheelRpm = rpm / (preset.gears[gear - 1] * preset.finalDrive);
+  return wheelRpm * WHEEL_CIRCUMFERENCE_M * 60 / 1000;
+}
+
+/**
+ * Upshift speed (km/h) for leaving `gear` at the given throttle (0..1).
+ * Light/moderate throttle: early city shift speeds. Hard throttle: held toward redline.
+ */
+export function upshiftSpeed(preset, mode, gear, throttle) {
+  const m = MODES[mode] || MODES.comfort;
+  const stretch = Math.pow(clamp((throttle - 0.35) / 0.6, 0, 1), 1.3);
+  const rpmFrac = m.up + (m.wotUp - m.up) * stretch;
+  const rpmSpeed = speedAtRpm(preset, gear, preset.redline * rpmFrac);
+  const table = m.shiftKmh;
+  const base = gear <= table.length ? table[gear - 1] : table[table.length - 1] + (gear - table.length) * 18;
+  const lightSpeed = base + (rpmSpeed - base) * stretch;
+  return Math.min(rpmSpeed, Math.max(base, lightSpeed));
+}
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
@@ -116,6 +141,8 @@ export class Drivetrain {
     this.shiftCooldown = 0;
     this.kickdownHold = 0;
     this.decelAmount = 0; // 0..1 engine-braking intensity
+    this.throttleFloor = 0; // slow-rising floor used to detect a deliberate throttle stab
+    this.upLock = 0; // blocks kickdown right after an upshift (anti-hunt)
   }
 
   setPreset(preset) {
@@ -179,31 +206,54 @@ export class Drivetrain {
       if (target < p.idle) target = p.idle;
     }
 
-    // --- automatic shifting (upshift, automatic kickdown, and rev-matched decel downshifts) ---
+    // throttle-stab detector: floor falls instantly, rises slowly (~1 s)
+    if (throttle < this.throttleFloor) this.throttleFloor = throttle;
+    else this.throttleFloor += (throttle - this.throttleFloor) * Math.min(1, dt * 1.1);
+    const throttleStab = throttle > 0.68 && (throttle - this.throttleFloor) > 0.25;
+    if (this.upLock > 0) this.upLock -= dt;
+
+    // --- automatic shifting (speed/throttle schedule, kickdown on stab, rev-matched decel downshifts) ---
     if (this.shiftCooldown > 0) this.shiftCooldown -= dt;
     if (this.kickdownHold > 0) this.kickdownHold -= dt;
 
     if (!p.singleSpeed && this.shiftTimer <= 0 && this.shiftCooldown <= 0 && speedKmh >= launchSpeed * 0.75) {
-      // Under heavy throttle, hold gears closer to redline even in Comfort
-      const dynamicUp = p.redline * (throttle > 0.65 ? Math.max(m.up, 0.84) : m.up);
-      const downRpm = p.redline * (braking ? m.brakeDown : m.down);
       const cur = gearedRpm(p, this.gear, speedKmh);
+      const upSpeed = upshiftSpeed(p, this.mode, this.gear, throttle);
+      // Always shift before the limiter, even at full throttle
+      const rpmCeiling = p.redline * (this.mode === 'sport' ? 0.965 : 0.93);
 
-      if (this.gear < p.gears.length && cur > dynamicUp && throttle > 0.05 && this.kickdownHold <= 0) {
+      if (this.gear < p.gears.length && (speedKmh >= upSpeed || cur >= rpmCeiling) && this.kickdownHold <= 0
+          && gearedRpm(p, this.gear + 1, speedKmh) > p.idle * 0.9) {
         this.beginShift(this.gear + 1, m, 'upshift');
+        this.upLock = 1.1;
       } else if (this.gear > 1) {
         const lower1 = gearedRpm(p, this.gear - 1, speedKmh);
         const lower2 = this.gear > 2 ? gearedRpm(p, this.gear - 2, speedKmh) : Infinity;
+        const lowerUpSpeed = upshiftSpeed(p, this.mode, this.gear - 1, throttle);
+        const lowerLightUp = upshiftSpeed(p, this.mode, this.gear - 1, 0);
 
-        // Kickdown: when load surges > 0.55 while RPM is below the powerband, drop 1 (or 2) gears!
-        const wantsKick = throttle > 0.55 && cur < p.redline * m.kickdownBelow && lower1 < p.redline * m.kickdownMax;
+        // Kickdown only on a deliberate hard stab, below the powerband, and only into a gear
+        // that will not immediately upshift again (hysteresis against 1-2-1-2 hunting).
+        const wantsKick = throttleStab && this.upLock <= 0 && cur < p.redline * m.kickdownBelow
+          && lower1 < p.redline * m.kickdownMax && speedKmh < lowerUpSpeed * 0.97
+          && !(this.gear - 1 === 1 && speedKmh > 32);
         if (wantsKick) {
-          const drop2 = throttle > 0.78 && this.gear > 2 && lower2 < p.redline * (m.kickdownMax - 0.05);
+          const lower2UpSpeed = this.gear > 2 ? upshiftSpeed(p, this.mode, this.gear - 2, throttle) : 0;
+          const drop2 = throttle > 0.82 && this.gear > 2 && lower2 < p.redline * (m.kickdownMax - 0.05) && speedKmh < lower2UpSpeed * 0.97 && (this.gear - 2 > 1 || speedKmh < 32);
           this.kickdownHold = 1.4; // hold the kicked-down gear briefly so it pulls hard
           this.beginShift(drop2 ? this.gear - 2 : this.gear - 1, m, 'kickdown');
-        } else if (cur < downRpm && lower1 < dynamicUp * 0.94) {
-          // Natural / braking rev-matched downshift
-          this.beginShift(this.gear - 1, m, 'downshift');
+        } else {
+          // Downshift when speed falls clearly below the speed at which we shifted up into this gear.
+          // Hysteresis uses the LIGHT-throttle upshift speed, so squeezing the throttle (which raises
+          // the upshift point) can never pull the gearbox back down a gear.
+          const enteredAt = lowerLightUp;
+          let downSpeed = enteredAt * (braking ? 0.86 : 0.74);
+          const toFirst = this.gear - 1 === 1;
+          if (toFirst) downSpeed = Math.min(downSpeed, braking ? 20 : 16); // back to 1st only when really slow
+          const rpmDown = !toFirst && cur < p.redline * (braking ? m.brakeDown : m.down) && speedKmh < enteredAt * 0.9;
+          if ((speedKmh < downSpeed || rpmDown) && lower1 < p.redline * 0.95 && !(toFirst && speedKmh > 20)) {
+            this.beginShift(this.gear - 1, m, 'downshift');
+          }
         }
       }
     }
