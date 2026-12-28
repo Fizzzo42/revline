@@ -317,7 +317,8 @@ function renderPills() {
   $('pillGps').dataset.state = g.state === 'locked' ? 'ok' : (g.state === 'denied' || g.state === 'error' ? 'bad' : 'idle');
 
   const m = sensors.motion;
-  const mTxt = !m.supported ? 'No motion sensor' : { off: 'Motion off', waiting: 'Motion waiting', on: 'Motion ' + sensors.gForce.toFixed(2) + ' g', denied: 'Motion denied', unsupported: 'No motion sensor' }[m.state];
+  const gSigned = (sensors.gForce >= 0 ? '+' : '') + sensors.gForce.toFixed(2);
+  const mTxt = !m.supported ? 'No motion sensor' : { off: 'Motion off', waiting: 'Motion waiting', on: 'Motion ' + gSigned + ' g' + (m.aligned ? ' ✓' : ''), denied: 'Motion denied', unsupported: 'No motion sensor' }[m.state];
   $('pillMotion').textContent = mTxt;
   $('pillMotion').dataset.state = m.state === 'on' ? 'ok' : (m.state === 'denied' ? 'bad' : 'idle');
 
@@ -329,71 +330,33 @@ setInterval(renderPills, 500);
 let last = performance.now();
 let hudTimer = 0;
 
-function computeInputs(dt, now) {
-  const gpsFresh = sensors.gps.state === 'locked' && Date.now() - sensors.gps.lastFix < 4000;
-  const motionOn = sensors.motion.state === 'on';
-  let speed = 0;
-  let throttle = 0;
-  let source = '';
-
+function computeInputs(dt) {
   // demo physics always integrates so switching back is smooth
   const pedalThr = state.pedal ? 1 : 0;
   state.demoSpeed = demoStep(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt, state.preset);
 
   if (state.sensor === 'demo') {
-    speed = state.demoSpeed;
-    throttle = pedalThr;
-    source = 'Demo pedal';
-  } else if (state.sensor === 'gps') {
-    speed = gpsFresh ? sensors.gpsSpeed : state.fusedSpeed * Math.exp(-dt * 0.5);
-    source = gpsFresh ? 'GPS' : 'GPS (no fix)';
-  } else if (state.sensor === 'accel') {
-    speed = motionOn ? sensors.accelSpeed : (gpsFresh ? sensors.gpsSpeed : 0);
-    source = motionOn ? 'Accelerometer' : 'Accel (enable motion)';
-  } else {
-    // auto fusion
-    if (gpsFresh && motionOn) {
-      // complementary: follow GPS, let accel add short-term dynamics
-      const predicted = state.fusedSpeed / 3.6 + sensors.longAccel * dt;
-      const gps = sensors.gpsSpeed / 3.6;
-      const fused = predicted + (gps - predicted) * Math.min(1, dt * 1.2);
-      speed = Math.max(0, fused * 3.6);
-      source = 'GPS + Accel';
-    } else if (gpsFresh) {
-      speed = sensors.gpsSpeed;
-      source = 'GPS';
-    } else if (motionOn) {
-      speed = sensors.accelSpeed;
-      source = 'Accelerometer';
-    } else {
-      speed = 0;
-      source = 'Waiting for sensors';
-    }
+    state.speed = state.demoSpeed;
+    // Fast attack / fast release on demo pedal too
+    const tau = pedalThr > state.throttle ? 0.06 : 0.12;
+    state.throttle += (pedalThr - state.throttle) * (1 - Math.exp(-dt / tau));
+    if (state.throttle < 0.005 && pedalThr === 0) state.throttle = 0;
+    state.source = 'Demo pedal';
+    return;
   }
 
-  // pedal override in sensor modes: adds throttle for testing while parked
-  if (state.sensor !== 'demo' && state.pedal) {
+  const fused = sensors.step(dt, state.sensor);
+  let speed = fused.speedKmh;
+  let throttle = fused.load;
+  let source = fused.source;
+
+  // pedal override in sensor modes: lets you rev while parked
+  if (state.pedal) {
     speed = Math.max(speed, state.demoSpeed);
     throttle = 1;
     source += ' + pedal';
   }
-
-  if (state.sensor !== 'demo' && !(state.pedal)) {
-    const dv = (speed - state.prevSpeed) / 3.6 / Math.max(dt, 0.001); // m/s^2
-    const speedAccel = clamp(dv / 3.0, -1, 1.5);
-    let a = speedAccel;
-    if (motionOn && (state.sensor === 'auto' || state.sensor === 'accel')) {
-      // instant longitudinal acceleration from the phone
-      a = sensors.longAccel / 3.0;
-      // blend a little speed-derived accel for stability
-      a = a * 0.75 + speedAccel * 0.25;
-    }
-    const cruise = clamp(speed / 130, 0, 0.45) * (dv < -0.6 ? 0.2 : 1);
-    if (dv < -1.2 || (motionOn && sensors.longAccel < -1.2)) throttle = 0; // braking / lift-off
-    else throttle = clamp(cruise + Math.max(0, a) * 0.9, 0, 1);
-    if (speed < 1 && Math.abs(a) < 0.05) throttle = 0;
-  }
-  if (state.brake && state.sensor !== 'demo') throttle = 0;
+  if (state.brake) throttle = 0;
 
   state.prevSpeed = speed;
   state.fusedSpeed = speed;
@@ -422,9 +385,11 @@ function frame(now) {
     const shown = state.units === 'mph' ? state.speed * 0.621371 : state.speed;
     $('speed').textContent = String(Math.round(shown));
     $('gear').textContent = !state.running ? 'N' : (state.preset.singleSpeed ? 'D' : String(drive.gear));
-    $('throttleBar').style.width = Math.round(state.throttle * 100) + '%';
+    const thrPct = Math.round(state.throttle * 100);
+    $('throttleBar').style.width = thrPct + '%';
+    $('throttleVal').textContent = thrPct + '%';
     const gf = sensors.motion.state === 'on' ? sensors.gForce : 0;
-    $('gforce').textContent = gf.toFixed(2) + ' g';
+    $('gforce').textContent = (gf >= 0 ? '+' : '') + gf.toFixed(2) + ' g';
     const gp = clamp(gf / 0.8, -1, 1);
     const bar = $('gBar');
     if (gp >= 0) { bar.style.left = '50%'; bar.style.width = (gp * 50) + '%'; }

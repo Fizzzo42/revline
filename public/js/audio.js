@@ -1,6 +1,27 @@
 // Revline procedural engine synthesizer (Web Audio API, no samples).
 
-const OUTPUT_TRIM = 0.55; // headroom so idle stays comfortable and full throttle never clips
+const OUTPUT_TRIM = 0.65; // headroom so idle/cruise stay calm and full throttle roars without clipping
+
+/** Pure loudness & filter-cutoff curve driven by RPM and decoupled engine load (0..1). */
+export function computeAudioParams(preset, rpm, load) {
+  const rpmN = Math.min(1.1, Math.max(0, rpm) / preset.redline);
+  const thr = Math.min(1, Math.max(0, load));
+  const thrCurve = Math.pow(thr, 0.85);
+  // Closed throttle plate muffles upper harmonics even at mid/high RPM; open throttle opens exhaust wide.
+  const cutoff = Math.min(
+    14000,
+    (170 + preset.bright * 120)
+      + rpmN * (420 + preset.bright * 380)
+      + thrCurve * (1650 + preset.bright * 3500) * (0.45 + 0.65 * rpmN),
+  );
+  // Strong dynamic loudness contrast: idle ~0.22, steady cruise ~0.30, coasting ~0.25, full throttle ~1.10
+  const level = Math.min(
+    1.25,
+    0.20 + 0.14 * rpmN + (0.66 + 0.24 * rpmN) * thrCurve,
+  );
+  return { rpmN, cutoff, level };
+}
+
 const AC = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
 
 function makeCurve(amount) {
@@ -51,6 +72,7 @@ export class EngineAudio {
     this.sport = false;
     this.boost = 0;
     this.lastThrottle = 0;
+    this.peakLoad = 0;
     this.popCooldown = 0;
     this.flutterTimer = 0;
   }
@@ -64,14 +86,14 @@ export class EngineAudio {
     this.master.gain.value = this.volume * OUTPUT_TRIM;
 
     this.comp = ctx.createDynamicsCompressor();
-    this.comp.threshold.value = -14;
-    this.comp.knee.value = 8;
-    this.comp.ratio.value = 6;
+    this.comp.threshold.value = -6;
+    this.comp.knee.value = 10;
+    this.comp.ratio.value = 2.5;
     this.comp.attack.value = 0.004;
     this.comp.release.value = 0.18;
 
     this.limiter = ctx.createDynamicsCompressor();
-    this.limiter.threshold.value = -2.5;
+    this.limiter.threshold.value = -1.5;
     this.limiter.knee.value = 0;
     this.limiter.ratio.value = 20;
     this.limiter.attack.value = 0.001;
@@ -452,19 +474,17 @@ export class EngineAudio {
     v.sub.frequency.setTargetAtTime(Math.max(10, p.turbine ? rev * 0.5 : rev), t, smooth);
     if (v.buzz) v.buzz.frequency.setTargetAtTime(Math.max(8, firing * 2.01), t, smooth);
 
-    const rpmN = Math.min(1.1, rpm / p.redline);
+    const { rpmN, cutoff, level } = computeAudioParams(p, rpm, thr);
 
-    // load opens the exhaust: brighter with throttle and rpm
-    const cutoff = (180 + p.bright * 260) + rpmN * (1400 + p.bright * 2600) + thr * (900 + p.bright * 2200);
-    v.lp.frequency.setTargetAtTime(Math.min(14000, cutoff), t, 0.04);
+    // load opens the exhaust: closed throttle stays warm/muffled, open throttle roars
+    v.lp.frequency.setTargetAtTime(cutoff, t, 0.035);
     for (const fm of v.formants) {
-      fm.bp.frequency.setTargetAtTime(fm.base * (1 + rpmN * 0.35), t, 0.06);
+      fm.bp.frequency.setTargetAtTime(fm.base * (1 + rpmN * 0.32 + thr * 0.12), t, 0.05);
     }
 
-    // level: idle quieter, load louder
+    // level: idle & cruise calm, coasting quiet, acceleration loud
     if (this.running && s.running) {
-      const level = 0.55 + 0.25 * rpmN + 0.35 * thr;
-      v.out.gain.setTargetAtTime(Math.min(1.3, level), t, 0.06);
+      v.out.gain.setTargetAtTime(level, t, 0.045);
     }
 
     // lope only near idle and light throttle
@@ -494,17 +514,23 @@ export class EngineAudio {
       v.turbo.wGain.gain.setTargetAtTime(0.05 * this.boost, t, 0.06);
     }
 
-    // lift-off detection
-    const lift = this.lastThrottle - thr;
-    if (this.running && lift > 0.35 && this.lastThrottle > 0.5) {
+    // lift-off detection: tracks recent peak load so smooth 130 ms release still triggers once on real lift-off
+    if (this.popCooldown > 0) this.popCooldown = Math.max(0, this.popCooldown - s.dt);
+    if (thr > this.peakLoad) this.peakLoad = thr;
+    else this.peakLoad *= Math.exp(-s.dt / 0.55);
+
+    const sharpLift = this.lastThrottle - thr > 0.30 && this.lastThrottle > 0.45;
+    const smoothLift = this.peakLoad > 0.52 && thr < 0.14;
+    if (this.running && this.popCooldown <= 0 && (sharpLift || smoothLift)) {
       if (p.turbo && !p.turbine && this.boost > 0.35) this.bovFlutter();
-      if (p.pops > 0 && rpm > p.redline * 0.38) {
-        this.popQueue = Math.round((2 + Math.random() * 3) * p.pops * (this.sport ? 1.4 : 0.7));
-        this.popStrength = p.pops * (this.sport ? 1.2 : 0.7) * Math.min(1, rpmN + 0.3);
+      if (p.pops > 0 && rpm > p.redline * 0.36) {
+        this.popQueue = Math.round((2 + Math.random() * 2.5) * p.pops * (this.sport ? 1.35 : 0.65));
+        this.popStrength = p.pops * (this.sport ? 1.15 : 0.65) * Math.min(1, rpmN + 0.25);
         this.popTimer = 0.05;
       }
-      // rally anti-lag: extra crackle
       if (p.turbo && !p.turbine && this.sport) this.popQueue = (this.popQueue || 0) + 2;
+      this.peakLoad = 0;
+      this.popCooldown = 1.1;
     }
     this.lastThrottle = thr;
 
