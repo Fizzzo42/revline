@@ -1,0 +1,11 @@
+{
+  "name": "revline",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "python3 -m http.server 8765 --directory public",
+    "check": "node --check public/js/main.js && node --check public/js/audio.js && node --check public/js/engine.js && node --check public/js/sensors.js && node --check public/sw.js",
+    "deploy": "wrangler deploy"
+  }
+}
