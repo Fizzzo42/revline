@@ -1,0 +1,10 @@
+import { chromium } from '/workspace/coolsolutions-design/node_modules/playwright-core/index.mjs';
+const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
+await page.goto(process.argv[2] || 'http://localhost:8765/', { waitUntil: 'networkidle' });
+await page.waitForTimeout(800);
+await page.screenshot({ path: process.argv[3] || '/workspace/revline/shot-pw.png' });
+console.log('errors', JSON.stringify(errors));
+await browser.close();

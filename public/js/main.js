@@ -226,10 +226,17 @@ function drawStatic() {
   c.beginPath(); c.arc(cx, cy, R * 0.86, START_ANG, END_ANG);
   c.lineWidth = R * 0.07; c.strokeStyle = '#232a37'; c.stroke();
 
-  // redline zone
   const redStart = START_ANG + (p.redline / maxRpm) * (END_ANG - START_ANG);
-  c.beginPath(); c.arc(cx, cy, R * 0.86, redStart, END_ANG);
-  c.strokeStyle = '#e3312b'; c.lineWidth = R * 0.07; c.stroke();
+  // redline zone: annular sector with radial ends (stroke caps would stick out past the track)
+  {
+    const rr = R * 0.86, hw = R * 0.035;
+    c.beginPath();
+    c.arc(cx, cy, rr + hw, redStart, END_ANG);
+    c.arc(cx, cy, rr - hw, END_ANG, redStart, true);
+    c.closePath();
+    c.fillStyle = '#e3312b';
+    c.fill();
+  }
 
   // ticks
   const step = maxRpm > 10000 ? 1000 : 1000;
