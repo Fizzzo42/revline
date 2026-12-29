@@ -1,5 +1,5 @@
 // Revline main loop: ties sensors, drivetrain, audio and the HUD together.
-import { PRESETS, presetById, Drivetrain, demoStep, demoStepStroller, STROLLER_SCALE, MODES } from './engine.js';
+import { PRESETS, presetById, Drivetrain, demoStep, demoStepStroller, demoStepSledge, STROLLER_SCALE, SLEDGE_SCALE, MODES } from './engine.js';
 import { EngineAudio } from './audio.js';
 import { Sensors } from './sensors.js';
 
@@ -64,19 +64,25 @@ presetSel.addEventListener('change', () => {
 $('engineName').textContent = state.preset.name;
 
 const isStroller = () => state.mode === 'kinderwagen';
+const isSledge = () => state.mode === 'sledge';
+// Speed multiplier from the real vehicle speed onto the virtual car drivetrain (1 = car).
+const modeScale = () => (isStroller() ? STROLLER_SCALE : (isSledge() ? SLEDGE_SCALE : 1));
 function applyMode() {
   // Kinderwagen uses the Comfort shift logic on a stroller-scaled speed.
-  drive.setMode(isStroller() ? 'comfort' : state.mode);
-  audio.setSport(state.mode === 'sport');
+  // Sledge uses the Sport shift logic (holds gears, louder barks and pops) on a sledge-scaled speed.
+  drive.setMode(isStroller() ? 'comfort' : (isSledge() ? 'sport' : state.mode));
+  audio.setSport(state.mode === 'sport' || isSledge());
   sensors.stroller = isStroller();
+  sensors.sledge = isSledge();
   document.body.classList.toggle('kinderwagen', isStroller());
+  document.body.classList.toggle('sledge', isSledge());
 }
 document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('click', () => {
-  const wasStroller = isStroller();
+  const prevScale = modeScale();
   state.mode = b.dataset.mode;
   applyMode();
-  if (wasStroller !== isStroller()) {
-    // Don't carry 60 km/h into stroller mode or a stroller push into car mode.
+  if (prevScale !== modeScale()) {
+    // Don't carry 60 km/h into stroller/sledge mode or a stroller push into car mode.
     state.demoSpeed = 0;
     state.speed = 0;
     state.throttle = 0;
@@ -87,7 +93,7 @@ document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('
   store.set('mode', state.mode);
   setSeg('modeSeg', 'mode', state.mode);
 }));
-if (!['comfort', 'sport', 'kinderwagen'].includes(state.mode)) state.mode = 'comfort';
+if (!['comfort', 'sport', 'kinderwagen', 'sledge'].includes(state.mode)) state.mode = 'comfort';
 setSeg('modeSeg', 'mode', state.mode);
 applyMode();
 
@@ -189,7 +195,7 @@ $('ignition').addEventListener('click', async () => {
   if (state.sensor === 'auto' || state.sensor === 'accel') sensors.enableMotion();
   if (state.sensor !== 'demo') sensors.startGps();
   audio.setVolume(state.volume);
-  audio.setSport(state.mode === 'sport');
+  audio.setSport(state.mode === 'sport' || isSledge());
   let wait = 1.0;
   try {
     wait = await audio.start(state.preset);
@@ -425,7 +431,9 @@ function computeInputs(dt) {
   const pedalThr = state.pedal ? 1 : 0;
   state.demoSpeed = isStroller()
     ? demoStepStroller(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt)
-    : demoStep(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt, state.preset);
+    : isSledge()
+      ? demoStepSledge(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt)
+      : demoStep(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt, state.preset);
 
   if (state.sensor === 'demo') {
     state.speed = state.demoSpeed;
@@ -464,7 +472,9 @@ function frame(now) {
 
   const longA = state.sensor === 'demo' ? (state.brake ? -4 : 0) : sensors.longAccel;
   // Kinderwagen: map real stroller speed (0-9 km/h) onto the virtual car drivetrain.
-  const driveSpeed = isStroller() ? state.speed * STROLLER_SCALE : state.speed;
+  // Kinderwagen: map real stroller speed (0-9 km/h) onto the virtual car drivetrain.
+  // Sledge: map real sledge speed (0-45 km/h) onto the virtual car drivetrain.
+  const driveSpeed = state.speed * modeScale();
   const rpm = drive.update(dt, driveSpeed, state.throttle, state.running, longA);
   for (const ev of drive.takeEvents()) {
     if (ev === 'upshift') audio.shiftBark(true, false);
@@ -490,7 +500,7 @@ function frame(now) {
     const bar = $('gBar');
     if (gp >= 0) { bar.style.left = '50%'; bar.style.width = (gp * 50) + '%'; }
     else { bar.style.left = (50 + gp * 50) + '%'; bar.style.width = (-gp * 50) + '%'; }
-    $('modeLabel').textContent = isStroller() ? 'KINDERWAGEN' : (state.mode === 'sport' ? 'SPORT' : 'COMFORT');
+    $('modeLabel').textContent = isStroller() ? 'KINDERWAGEN' : isSledge() ? '🛷 SLEDGE' : (state.mode === 'sport' ? 'SPORT' : 'COMFORT');
   }
   requestAnimationFrame(frame);
 }

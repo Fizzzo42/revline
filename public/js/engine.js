@@ -109,6 +109,13 @@ export const PRESETS = [
 /** Kinderwagen mode: real stroller speed (km/h) is multiplied by this before the virtual drivetrain. */
 export const STROLLER_SCALE = 13.2;
 
+/**
+ * Sledge mode (Schlitteln): real sledge speed (km/h) is multiplied by this before the virtual drivetrain.
+ * 45 km/h on a sledge -> ~160 km/h virtual, so even at full throttle the lower gears are left
+ * around 20 and 30 km/h and the engine keeps revving hard through the 15-35 km/h range.
+ */
+export const SLEDGE_SCALE = 3.6;
+
 export function presetById(id) {
   return PRESETS.find((p) => p.id === id) || PRESETS[0];
 }
@@ -360,6 +367,17 @@ export function demoStepStroller(speedKmh, throttle, brake, dt) {
   let nv = v + (accel - (v > 0.02 ? drag : 0)) * dt;
   if (nv < 0) nv = 0;
   if (throttle < 0.01 && brake < 0.01 && nv < 0.05) nv = 0;
+  return nv * 3.6;
+}
+
+/** Sledge demo physics: punchy push-off and gravity pull up to ~43 km/h, snow drag when coasting, firm heel braking. */
+export function demoStepSledge(speedKmh, throttle, brake, dt) {
+  const v = speedKmh / 3.6;
+  const accel = throttle * 3.2 * (1 - Math.min(0.9, v / 14.6)) - brake * 3.6;
+  const drag = 0.07 + 0.0030 * v * v + (throttle < 0.02 ? 0.30 : 0);
+  let nv = v + (accel - (v > 0.03 ? drag : 0)) * dt;
+  if (nv < 0) nv = 0;
+  if (throttle < 0.01 && brake < 0.01 && nv < 0.08) nv = 0;
   return nv * 3.6;
 }
 

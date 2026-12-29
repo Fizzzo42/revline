@@ -30,6 +30,17 @@ GPS and motion sensors only work on HTTPS (or `localhost`).
 
 Each engine has a virtual automatic gearbox with gear ratios, upshifts with a brief ignition cut and shift bark, and rev-matched downshifts. **Comfort** shifts early and pops less; **Sport** holds gears to the redline and crackles more on lift-off.
 
+## Drive modes
+
+| Mode | For | Speed range | Behaviour |
+|---|---|---|---|
+| Comfort | Car | car speeds | Shifts early, pops less |
+| Sport | Car | car speeds | Holds gears to the redline, louder shift barks and more crackle |
+| Kinderwagen | Pushing a stroller | 0–9 km/h | Real stroller speed × 13.2 on the Comfort gearbox, walking-speed sensor sensitivity, speed shown with one decimal |
+| Sledge 🛷 | Sledging (Schlitteln) | 0–45 km/h | Real sledge speed × 3.6 on the Sport gearbox: full throttle upshifts around 20 and 30 km/h, so the engine keeps revving hard through 15–35 km/h. Sensors are tuned for a phone strapped to the sledge or in a jacket pocket: 0.12 m/s² deadzone (filters sled chatter), downhill pulls of ~0.3–2 m/s² give a punchy load, heel braking / snow drag drops the load at once, accel-only speed is capped at 54 km/h. Demo pedal tops out around 44 km/h. |
+
+The selected drive mode is remembered in the browser (`localStorage`).
+
 ## Sensor modes
 
 - **Auto**: GPS speed plus phone accelerometer fusion. GPS gives the absolute speed; the accelerometer adds instant throttle and load changes between the ~1 Hz GPS updates.

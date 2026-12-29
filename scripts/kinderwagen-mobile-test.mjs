@@ -30,11 +30,12 @@ const fit = await page.evaluate(() => {
 });
 const sameRow = fit.btns.every((b) => Math.abs(b.top - fit.btns[0].top) < 2);
 const noClip = fit.btns.every((b) => b.scroll <= b.client + 1);
-assert.equal(fit.btns.length, 3, 'three drive modes');
+assert.equal(fit.btns.length, 4, 'four drive modes (Comfort, Sport, Kinderwagen, Sledge)');
 assert.ok(sameRow, 'mode buttons on one row');
 assert.ok(noClip, 'mode button labels not clipped: ' + JSON.stringify(fit.btns));
 assert.ok(fit.docW <= fit.vw, 'no horizontal overflow');
 assert.ok(fit.btns[2].right <= fit.vw, 'Kinderwagen button inside viewport');
+assert.ok(fit.btns[3].right <= fit.vw, 'Sledge button inside viewport');
 
 await tap('[data-sensor="demo"]');
 await tap('[data-mode="kinderwagen"]');
