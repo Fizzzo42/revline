@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Roboto (a font from the app's font stack, so layout checks are representative)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-roboto-unhinted && fc-cache -f
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-roboto-unhinted && fc-cache -f && fc-match Roboto | grep -q Roboto
       - uses: actions/setup-node@v7
         with:
           node-version: 24

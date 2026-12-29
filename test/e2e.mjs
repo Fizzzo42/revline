@@ -4,7 +4,14 @@ import fs from "node:fs";
 import { assetsBinding, serve } from "./harness.mjs";
 
 const assets = assetsBinding("public");
-const srv = await serve((r) => assets.fetch(r));
+// On Linux, "system-ui" resolves to whatever the distro ships (often wide DejaVu Sans).
+// Measure layout with Roboto, the system font Android uses and part of the app's own stack.
+const srv = await serve(async (r) => {
+  const res = await assets.fetch(r);
+  if (!new URL(r.url).pathname.endsWith("/styles.css")) return res;
+  const css = (await res.text()).replace("font-family: system-ui,", "font-family: Roboto, system-ui,");
+  return new Response(css, { headers: { "content-type": "text/css" } });
+});
 for (const d of ["test-output/screenshots", "test-output/mobile-check"]) fs.mkdirSync(d, { recursive: true });
 const url = srv.url + "/";
 const suite = [
