@@ -1,14 +1,14 @@
 // Mobile touch-emulation test: iPhone viewport + touch, Demo mode end to end.
 // Usage: node scripts/mobile-touch-test.mjs [url] [chrome|webkit]
 import assert from 'node:assert/strict';
-const url = process.argv[2] || 'http://localhost:8765/';
+const url = process.argv[2] || (process.env.REVLINE_URL || 'http://localhost:8765/');
 const engine = process.argv[3] || 'chrome';
 const pw = engine === 'webkit'
-  ? await import('/workspace/webkit-test/node_modules/playwright/index.mjs')
-  : await import('/workspace/coolsolutions-design/node_modules/playwright-core/index.mjs');
+  ? await import('playwright')
+  : await import('playwright');
 const browser = engine === 'webkit'
   ? await pw.webkit.launch()
-  : await pw.chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  : await pw.chromium.launch({ args: ['--no-sandbox'] });
 const ctx = await browser.newContext({ ...pw.devices['iPhone 13'], viewport: { width: 390, height: 844 }, ...(engine === 'webkit' ? {} : { defaultBrowserType: undefined }) });
 const page = await ctx.newPage();
 const errors = [];
@@ -73,7 +73,7 @@ const trace = []; const gears = new Set();
 for (let i = 0; i < 18; i++) { await page.waitForTimeout(250); const s = await st(); trace.push(s.speed + '/' + s.rpm + '/g' + s.gear); gears.add(s.gear); }
 const gas = await st();
 const gasRms = await rms();
-await page.screenshot({ path: '/workspace/revline/mobile-check/' + engine + '-mobile-gas.png' });
+await page.screenshot({ path: './test-output/mobile-check/' + engine + '-mobile-gas.png' });
 await touch(engine === 'webkit' ? 'touchend' : 'touchEnd', gx, gy);
 await page.waitForTimeout(400);
 const released = await st();

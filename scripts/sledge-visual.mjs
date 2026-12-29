@@ -2,10 +2,10 @@
 // Usage: node scripts/sledge-visual.mjs [url] [mobile|desktop]
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-const url = process.argv[2] || 'http://localhost:8765/';
+const url = process.argv[2] || (process.env.REVLINE_URL || 'http://localhost:8765/');
 const view = process.argv[3] || 'mobile';
-const pw = await import('/workspace/coolsolutions-design/node_modules/playwright-core/index.mjs');
-const browser = await pw.chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const pw = await import('playwright');
+const browser = await pw.chromium.launch({ args: ['--no-sandbox'] });
 const mobile = view === 'mobile';
 const ctx = await browser.newContext(mobile
   ? { ...pw.devices['iPhone 13'], viewport: { width: 390, height: 844 }, defaultBrowserType: undefined }
@@ -63,11 +63,11 @@ const gears = new Set(); let maxSpeed = 0; const trace = [];
 for (let i = 0; i < 48; i++) { await page.waitForTimeout(250); const x = await st(); gears.add(x.gear); maxSpeed = Math.max(maxSpeed, x.speed); if (i % 4 === 3) trace.push(x.speedText + '/g' + x.gear + '/' + x.rpm); }
 await page.mouse.up();
 s = await st();
-fs.mkdirSync('/workspace/revline/screenshots', { recursive: true });
+fs.mkdirSync('./test-output/screenshots', { recursive: true });
 // scroll so the mode switcher is visible for the screenshot
 await page.locator('#modeSeg').scrollIntoViewIfNeeded();
 await page.waitForTimeout(300);
-const shot = mobile ? '/workspace/revline/screenshots/sledge-mobile.png' : '/workspace/revline/screenshots/sledge-desktop.png';
+const shot = mobile ? './test-output/screenshots/sledge-mobile.png' : './test-output/screenshots/sledge-desktop.png';
 await page.screenshot({ path: shot });
 const activeBg = await page.evaluate(() => getComputedStyle(document.querySelector('#modeSeg button.active')).backgroundColor);
 assert.ok(maxSpeed > 30 && maxSpeed < 46, 'sledge demo top speed in 30-46 km/h: ' + maxSpeed);

@@ -1,10 +1,11 @@
-import { chromium } from '/workspace/coolsolutions-design/node_modules/playwright-core/index.mjs';
-const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream'] });
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream'] });
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(m.type() + ': ' + m.text()); });
 page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
-await page.goto('http://localhost:8765/', { waitUntil: 'load' });
+await page.goto((process.env.REVLINE_URL || 'http://localhost:8765/'), { waitUntil: 'load' });
 await page.click('#sensorSeg button[data-sensor="demo"]');
 await page.click('#ignition');
 await page.waitForTimeout(2500);
@@ -35,10 +36,11 @@ for (const id of ['flat-six', 'v10', 'v12', 'rally-i4', 'rotary', 'turbine']) {
   await page.waitForTimeout(1500);
   const s = await page.evaluate(() => ({ p: window.__revline.state.preset.id, rpm: Math.round(window.__revline.drive.rpm), gear: window.__revline.drive.gear, spd: Math.round(window.__revline.state.speed) }));
   await page.keyboard.up('Space');
+  assert.equal(s.p, id);
   console.log('preset', JSON.stringify(s));
 }
 await page.click('#modeSeg button[data-mode="sport"]');
-await page.screenshot({ path: '/workspace/revline/shot-running.png' });
+await page.screenshot({ path: './test-output/shot-running.png' });
 
 // audio output level check via analyser
 const level = await page.evaluate(async () => {
@@ -77,3 +79,8 @@ await page.keyboard.up('Space');
 console.log('audio rev level', JSON.stringify(level2));
 console.log('errors', JSON.stringify(errors));
 await browser.close();
+assert.ok(idle.running && idle.ctx === 'running' && idle.rpm > 500);
+assert.ok(samples[15].spd > 50 && samples[15].gear >= 2, 'accelerates and shifts');
+assert.ok(coast[5].spd < samples[15].spd, 'coasts down');
+assert.ok(level.rms > 0.01 && level2.rms > level.rms, 'audible output');
+assert.deepEqual(errors.filter((e) => !e.startsWith('warning')), []);

@@ -103,3 +103,14 @@ public/js/main.js          UI, sensor fusion, animation loop
 public/sw.js               offline cache
 wrangler.jsonc             Cloudflare Worker static assets + custom domain
 ```
+
+## Testing & CI
+
+```bash
+npm ci && npx playwright install chromium
+npm test
+```
+
+`npm test` runs syntax checks, drivetrain/sensor/audio unit tests and the headless Chromium suites in `scripts/` and `test/` against a local server.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs these checks on every push to `main` and every pull request. No secrets are needed. Dependabot (`.github/dependabot.yml`) checks for updates monthly, groups minor and patch updates into one PR and keeps major updates separate.

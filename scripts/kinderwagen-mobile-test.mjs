@@ -1,14 +1,14 @@
 // Kinderwagen mobile test: 390x844 iPhone viewport with touch, Chrome or WebKit.
 // Usage: node scripts/kinderwagen-mobile-test.mjs [url] [chrome|webkit]
 import assert from 'node:assert/strict';
-const url = process.argv[2] || 'http://localhost:8765/';
+const url = process.argv[2] || (process.env.REVLINE_URL || 'http://localhost:8765/');
 const engine = process.argv[3] || 'chrome';
 const pw = engine === 'webkit'
-  ? await import('/workspace/webkit-test/node_modules/playwright/index.mjs')
-  : await import('/workspace/coolsolutions-design/node_modules/playwright-core/index.mjs');
+  ? await import('playwright')
+  : await import('playwright');
 const browser = engine === 'webkit'
   ? await pw.webkit.launch()
-  : await pw.chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  : await pw.chromium.launch({ args: ['--no-sandbox'] });
 const ctx = await browser.newContext({ ...pw.devices['iPhone 13'], viewport: { width: 390, height: 844 }, ...(engine === 'webkit' ? {} : { defaultBrowserType: undefined }) });
 const page = await ctx.newPage();
 const errors = [];
@@ -94,7 +94,7 @@ for (const id of presets) {
     a.limiter.disconnect(an); return +Math.sqrt(sum / n).toFixed(3);
   });
   results[id] = { maxSpeed: +maxSpeed.toFixed(1), gears: [...gears].join(''), decimal, endSpeed: end.speed, endGear: end.gear, idleRms: rms, label: end.label, audioPreset: end.preset };
-  if (id === 'steam') await page.screenshot({ path: '/workspace/revline/mobile-check/' + engine + '-kinderwagen.png' });
+  if (id === 'steam') await page.screenshot({ path: './test-output/mobile-check/' + engine + '-kinderwagen.png' });
   assert.ok(maxSpeed < 10 && maxSpeed > 3, id + ': stroller demo speed realistic (<10 km/h): ' + maxSpeed);
   if (id !== 'turbine') assert.ok(gears.size >= 2, id + ': shifts gears in Kinderwagen demo: ' + [...gears]);
   assert.ok(decimal, id + ': speed shown with one decimal');

@@ -1,5 +1,5 @@
-import { chromium } from '/workspace/coolsolutions-design/node_modules/playwright-core/index.mjs';
-const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'] });
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'] });
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
@@ -12,6 +12,6 @@ await page.keyboard.down('Space');
 await page.waitForTimeout(4000);
 await page.keyboard.up('Space');
 console.log(await page.evaluate(() => JSON.stringify({ running: window.__revline.state.running, ctx: window.__revline.audio.ctx.state, rpm: Math.round(window.__revline.drive.rpm), gear: window.__revline.drive.gear, speed: Math.round(window.__revline.state.speed), presets: document.querySelectorAll('#preset option').length })));
-await page.screenshot({ path: '/workspace/revline/shot-live.png' });
+await page.screenshot({ path: './test-output/shot-live.png' });
 console.log('errors', JSON.stringify(errors));
 await browser.close();

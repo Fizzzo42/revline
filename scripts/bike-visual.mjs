@@ -2,10 +2,10 @@
 // Usage: node scripts/bike-visual.mjs [url] [mobile|desktop]
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-const url = process.argv[2] || 'http://localhost:8765/';
+const url = process.argv[2] || (process.env.REVLINE_URL || 'http://localhost:8765/');
 const view = process.argv[3] || 'mobile';
-const pw = await import('/workspace/coolsolutions-design/node_modules/playwright-core/index.mjs');
-const browser = await pw.chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const pw = await import('playwright');
+const browser = await pw.chromium.launch({ args: ['--no-sandbox'] });
 const mobile = view === 'mobile';
 const ctx = await browser.newContext(mobile
   ? { ...pw.devices['iPhone 13'], viewport: { width: 390, height: 844 }, defaultBrowserType: undefined }
@@ -112,14 +112,14 @@ assert.ok(maxSpeed > 30 && maxSpeed < 37, 'bike demo top speed ~35 km/h: ' + max
 assert.ok(gears.size >= 3, 'bike shifts through several gears: ' + [...gears]);
 
 // Screenshot: scroll so the mode selector and the sound tiles are both visible
-fs.mkdirSync('/workspace/revline/screenshots', { recursive: true });
+fs.mkdirSync('./test-output/screenshots', { recursive: true });
 await page.evaluate(() => {
   const seg = document.getElementById('modeSeg').getBoundingClientRect();
   window.scrollTo(0, window.scrollY + seg.top - (innerWidth < 600 ? 250 : 120));
 });
 await page.waitForTimeout(300);
 s = await st();
-const shot = mobile ? '/workspace/revline/screenshots/bike-mobile.png' : '/workspace/revline/screenshots/bike-desktop.png';
+const shot = mobile ? './test-output/screenshots/bike-mobile.png' : './test-output/screenshots/bike-desktop.png';
 await page.screenshot({ path: shot });
 const vis = await page.evaluate(() => {
   const inView = (el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; };

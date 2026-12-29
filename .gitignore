@@ -7,3 +7,5 @@ node_modules/
 shot-*.png
 deploy/
 deploy-cs/
+# test tooling
+test-output/

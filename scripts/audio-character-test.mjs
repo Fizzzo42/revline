@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { chromium } from '/workspace/coolsolutions-design/node_modules/playwright-core/index.mjs';
+import { chromium } from 'playwright';
 
 const browser = await chromium.launch({
-  executablePath: '/usr/bin/google-chrome',
   args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'],
 });
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -10,7 +9,7 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 
-await page.goto('http://localhost:8765/', { waitUntil: 'load' });
+await page.goto((process.env.REVLINE_URL || 'http://localhost:8765/'), { waitUntil: 'load' });
 await page.click('#sensorSeg button[data-sensor="demo"]');
 await page.click('#modeSeg button[data-mode="sport"]');
 await page.click('#ignition');
