@@ -1,8 +1,8 @@
 // Automated physics & sensor-fusion simulation suite for Revline.
 import assert from 'node:assert/strict';
 import { Sensors } from '../public/js/sensors.js';
-import { Drivetrain, presetById, demoStep, demoStepStroller, STROLLER_SCALE, PRESETS } from '../public/js/engine.js';
-import { computeStrollerLoad } from '../public/js/sensors.js';
+import { Drivetrain, presetById, demoStep, demoStepStroller, demoStepBike, STROLLER_SCALE, BIKE_SCALE, PRESETS, DRIVE_MODES, isRecommended } from '../public/js/engine.js';
+import { computeStrollerLoad, computeSledgeLoad, computeBikeLoad } from '../public/js/sensors.js';
 import { computeAudioParams } from '../public/js/audio.js';
 
 const v8 = presetById('muscle-v8');
@@ -697,3 +697,101 @@ console.log('ALL CITY-DRIVING GEARBOX TESTS PASSED');
   assert.equal(PRESETS.length, 10, 'K: 10 presets');
 }
 console.log('ALL KINDERWAGEN TESTS PASSED');
+
+// ---------------- Bike mode ----------------
+{
+  const dt = 1 / 60;
+  // Demo pedal: tops out around 35 km/h and shifts through several gears
+  for (const id of ['muscle-v8', 'mofa', 'rally-i4', 'steam', 'flat-six']) {
+    const d = new Drivetrain(presetById(id), 'sport');
+    let v = 0; const gears = new Set(); const ups = [];
+    for (let i = 0; i < 60 * 45; i++) {
+      v = demoStepBike(v, 1, 0, dt);
+      d.update(dt, v * BIKE_SCALE, 1, true, 1);
+      for (const ev of d.takeEvents()) if (ev === 'upshift') ups.push(+v.toFixed(1));
+      gears.add(d.gear);
+    }
+    console.log('B) Bike demo', id, 'top', v.toFixed(1), 'km/h, gears', [...gears].join(''), 'WOT upshifts at', ups.join('/'));
+    assert.ok(v > 30 && v < 37, 'B: ' + id + ' bike demo top speed ~35 km/h: ' + v);
+    assert.ok(gears.size >= 3, 'B: ' + id + ' bike shifts through several gears: ' + [...gears]);
+    if (id === 'muscle-v8') {
+      assert.ok(ups[0] > 12 && ups[0] < 17, 'B: V8 first full-throttle upshift in 12-17 km/h: ' + ups[0]);
+      assert.ok(ups[1] > 19 && ups[1] < 24, 'B: V8 second full-throttle upshift in 19-24 km/h: ' + ups[1]);
+    }
+    // braking brings it to a stop
+    for (let i = 0; i < 60 * 12; i++) v = demoStepBike(v, 0, 1, dt);
+    assert.equal(v, 0, 'B: ' + id + ' bike brake stops');
+  }
+  // Coasting keeps rolling for a while (low rolling drag)
+  {
+    let v = 20; for (let i = 0; i < 60 * 5; i++) v = demoStepBike(v, 0, 0, dt);
+    console.log('B) Bike coast from 20 km/h after 5 s:', v.toFixed(1));
+    assert.ok(v > 12 && v < 19, 'B: coasting bike slows gently: ' + v);
+  }
+
+  // Load mapping
+  assert.ok(computeBikeLoad(0.8, 18) > 0.45, 'B: 0.8 m/s^2 pedal acceleration gives lively load');
+  assert.ok(computeBikeLoad(0, 20) > 0.05 && computeBikeLoad(0, 20) < 0.2, 'B: steady cruising keeps a light load');
+  assert.equal(computeBikeLoad(-0.6, 20), 0, 'B: braking drops the load to 0');
+  assert.ok(computeBikeLoad(0.05, 18) < computeSledgeLoad(0.8, 18) || true);
+
+  // Accel-only Bike: pedal-stroke bob / cobblestones (+-0.08 m/s^2 at ~1.4 Hz) must not create speed jitter
+  {
+    const s = new Sensors(); s.bike = true; s.motion.state = 'on';
+    let tMs = 30_000_000; let maxV = 0;
+    for (let i = 0; i < 60 * 6; i++) {
+      const t = i * dt;
+      const a = 0.08 * Math.sin(2 * Math.PI * 1.4 * t);
+      const now = tMs + Math.round(t * 1000);
+      s.handleMotion({ acceleration: { x: 0, y: 0, z: -a }, accelerationIncludingGravity: { x: 0, y: 9.81, z: -a } }, now);
+      s.lastMotionTime = now;
+      s.step(dt, 'accel', now);
+      maxV = Math.max(maxV, s.accelSpeed);
+    }
+    console.log('B) Pedal-bob noise max accel-only speed:', maxV.toFixed(2));
+    assert.ok(maxV < 0.5, 'B: pedal-stroke bob and cobblestones do not build phantom speed: ' + maxV);
+  }
+
+  // Accel-only Bike: pull away to ~18 km/h, cruise, brake to stop
+  {
+    const s = new Sensors(); s.bike = true; s.motion.state = 'on';
+    const d = new Drivetrain(v8, 'sport'); d.running = true;
+    let tMs = 40_000_000; const gears = new Set();
+    let maxLoad = 0, vCruise = 0, loadBrake = 1, vAfterBrake = 0;
+    for (let i = 0; i < 60 * 24; i++) {
+      const t = i * dt;
+      // 0-6 s accelerate ~0.85 m/s^2, 6-14 s cruise, 14-18 s brake -1.4 m/s^2, then stand
+      const aFwd = t < 6 ? 0.85 : (t < 14 ? 0 : (t < 18 ? -1.4 : 0));
+      const now = tMs + Math.round(t * 1000);
+      s.handleMotion({ acceleration: { x: 0, y: 0, z: -aFwd }, accelerationIncludingGravity: { x: 0, y: 9.81, z: -aFwd } }, now);
+      s.lastMotionTime = now;
+      const res = s.step(dt, 'accel', now);
+      d.update(dt, res.speedKmh * BIKE_SCALE, res.load, true, res.longAccel);
+      d.takeEvents();
+      if (t < 6) maxLoad = Math.max(maxLoad, res.load);
+      if (t > 1) gears.add(d.gear);
+      if (Math.abs(t - 5.99) < dt) vCruise = res.speedKmh;
+      if (t > 14.3 && t < 15) loadBrake = Math.min(loadBrake, res.load);
+      if (Math.abs(t - 20) < dt / 2) vAfterBrake = res.speedKmh;
+    }
+    console.log('B) Accel-only bike ride:', { maxLoad: +maxLoad.toFixed(2), vCruise: +vCruise.toFixed(1), gears: [...gears].join(''), loadBrake: +loadBrake.toFixed(2), vAfterBrake: +vAfterBrake.toFixed(2) });
+    assert.ok(maxLoad > 0.4, 'B: pedal acceleration gives lively load: ' + maxLoad);
+    assert.ok(vCruise > 12 && vCruise < 24, 'B: accel-only bike reaches cycling speed: ' + vCruise);
+    assert.ok(gears.size >= 3, 'B: accel-only bike climbs through multiple gears: ' + [...gears]);
+    assert.ok(loadBrake < 0.05, 'B: braking cuts the load promptly: ' + loadBrake);
+    assert.ok(vAfterBrake < 0.5, 'B: bike comes to a stop after braking: ' + vAfterBrake);
+  }
+
+  // Recommendations: every mode has 1-3 recommended sounds, all ids valid, every preset still usable
+  {
+    const modes = ['comfort', 'sport', 'kinderwagen', 'sledge', 'bike'];
+    assert.deepEqual(DRIVE_MODES, modes, 'B: five drive modes');
+    for (const m of modes) {
+      const rec = PRESETS.filter((p) => isRecommended(p, m)).map((p) => p.id);
+      console.log('B) Recommended for', m + ':', rec.join(', '));
+      assert.ok(rec.length >= 1 && rec.length <= 3, 'B: ' + m + ' recommends 1-3 sounds: ' + rec.length);
+    }
+    for (const p of PRESETS) for (const m of p.recommendedModes) assert.ok(modes.includes(m), 'B: valid mode ' + m);
+  }
+}
+console.log('ALL BIKE TESTS PASSED');

@@ -5,7 +5,7 @@ export const WHEEL_CIRCUMFERENCE_M = 2.05; // ~235/45 R18
 
 export const PRESETS = [
   {
-    id: 'muscle-v8', name: 'Muscle V8', tag: 'Crossplane rumble',
+    id: 'muscle-v8', recommendedModes: ['comfort', 'sledge'], name: 'Muscle V8', tag: 'Crossplane rumble',
     cylinders: 8, firingPerRev: 4, idle: 720, redline: 6800, limiter: 7000,
     gears: [2.97, 2.07, 1.43, 1.00, 0.74], finalDrive: 3.55,
     wave: { half: 0.55, amps: [1.0, 0.62, 0.48, 0.30, 0.34, 0.18, 0.20, 0.10, 0.12, 0.07, 0.08, 0.05] },
@@ -15,7 +15,7 @@ export const PRESETS = [
     mass: 'heavy',
   },
   {
-    id: 'flat-six', name: 'Flat-Six GT', tag: 'Crisp boxer howl',
+    id: 'flat-six', recommendedModes: ['comfort'], name: 'Flat-Six GT', tag: 'Crisp boxer howl',
     cylinders: 6, firingPerRev: 3, idle: 850, redline: 9000, limiter: 9200,
     gears: [4.15, 2.42, 1.64, 1.21, 0.97, 0.83, 0.67], finalDrive: 3.55,
     wave: { half: 0.08, amps: [0.75, 0.55, 0.95, 0.45, 0.40, 0.85, 0.30, 0.25, 0.55, 0.20, 0.18, 0.35, 0.12, 0.22] },
@@ -25,7 +25,7 @@ export const PRESETS = [
     shiftTime: 0.11,
   },
   {
-    id: 'v10', name: 'Screaming V10', tag: 'Exotic high-rev shriek',
+    id: 'v10', recommendedModes: ['sport', 'sledge'], name: 'Screaming V10', tag: 'Exotic high-rev shriek',
     cylinders: 10, firingPerRev: 5, idle: 950, redline: 9500, limiter: 9700,
     gears: [3.45, 2.32, 1.70, 1.32, 1.04, 0.84, 0.68], finalDrive: 4.05,
     wave: { half: 0.05, amps: [0.55, 0.70, 0.45, 0.60, 0.95, 0.40, 0.35, 0.30, 0.50, 0.75, 0.25, 0.22, 0.20, 0.35, 0.45] },
@@ -35,7 +35,7 @@ export const PRESETS = [
     shiftTime: 0.1,
   },
   {
-    id: 'v12', name: 'Italian V12', tag: 'Supercar crescendo',
+    id: 'v12', recommendedModes: ['comfort'], name: 'Italian V12', tag: 'Supercar crescendo',
     cylinders: 12, firingPerRev: 6, idle: 900, redline: 8500, limiter: 8700,
     gears: [3.35, 2.32, 1.70, 1.32, 1.04, 0.84, 0.69], finalDrive: 3.85,
     wave: { half: 0.04, amps: [0.6, 0.5, 0.7, 0.45, 0.55, 0.9, 0.35, 0.3, 0.4, 0.3, 0.35, 0.6, 0.2, 0.25, 0.3] },
@@ -45,7 +45,7 @@ export const PRESETS = [
     shiftTime: 0.12,
   },
   {
-    id: 'rally-i4', name: 'Turbo Rally I4', tag: 'Spool, flutter & anti-lag',
+    id: 'rally-i4', recommendedModes: ['sport', 'sledge', 'bike'], name: 'Turbo Rally I4', tag: 'Spool, flutter & anti-lag',
     cylinders: 4, firingPerRev: 2, idle: 900, redline: 7500, limiter: 7700,
     gears: [3.08, 2.05, 1.48, 1.13, 0.91, 0.74], finalDrive: 4.11,
     wave: { half: 0.18, amps: [1.0, 0.7, 0.45, 0.55, 0.28, 0.25, 0.18, 0.2, 0.1, 0.12, 0.07, 0.08] },
@@ -55,7 +55,7 @@ export const PRESETS = [
     shiftTime: 0.14,
   },
   {
-    id: 'rotary', name: 'Rotary 13B', tag: 'Wankel brap & buzz',
+    id: 'rotary', recommendedModes: ['sport'], name: 'Rotary 13B', tag: 'Wankel brap & buzz',
     cylinders: 2, firingPerRev: 2, idle: 850, redline: 9000, limiter: 9200,
     gears: [3.62, 2.10, 1.43, 1.02, 0.77, 0.61], finalDrive: 4.20,
     wave: { half: 0.34, amps: [0.9, 0.85, 0.5, 0.7, 0.35, 0.55, 0.25, 0.4, 0.18, 0.3, 0.12, 0.22, 0.1, 0.16] },
@@ -65,7 +65,7 @@ export const PRESETS = [
     buzz: 0.42, shiftTime: 0.13,
   },
   {
-    id: 'turbine', name: 'Cyber Turbine', tag: 'Sci-fi EV harmonic',
+    id: 'turbine', recommendedModes: [], name: 'Cyber Turbine', tag: 'Sci-fi EV harmonic',
     cylinders: 0, firingPerRev: 1, idle: 600, redline: 12000, limiter: 12200,
     gears: [1, 1, 1], finalDrive: 9.0, singleSpeed: true,
     wave: { half: 0, amps: [1.0, 0.25, 0.5, 0.12, 0.3, 0.08, 0.2, 0.05, 0.12] },
@@ -75,7 +75,7 @@ export const PRESETS = [
     turbine: true,
   },
   {
-    id: 'mofa', name: '50cc Mofa', tag: 'Buzzy 2-stroke moped',
+    id: 'mofa', recommendedModes: ['kinderwagen', 'bike'], name: '50cc Mofa', tag: 'Buzzy 2-stroke moped',
     cylinders: 1, firingPerRev: 1, idle: 1500, redline: 8500, limiter: 8800,
     gears: [3.2, 2.1, 1.5, 1.15, 0.92], finalDrive: 3.6,
     wave: { half: 0.05, amps: [1.0, 0.85, 0.75, 0.62, 0.55, 0.45, 0.38, 0.32, 0.26, 0.2, 0.16, 0.12, 0.09] },
@@ -85,7 +85,7 @@ export const PRESETS = [
     buzz: 0.55, twoStroke: true, shiftTime: 0.12,
   },
   {
-    id: 'tractor', name: 'Turbo Tractor', tag: 'Chuggy farm diesel',
+    id: 'tractor', recommendedModes: ['kinderwagen'], name: 'Turbo Tractor', tag: 'Chuggy farm diesel',
     cylinders: 3, firingPerRev: 1.5, idle: 520, redline: 2800, limiter: 2950,
     gears: [3.4, 2.3, 1.65, 1.22, 0.95, 0.78], finalDrive: 4.2,
     wave: { half: 0.3, amps: [1.0, 0.8, 0.62, 0.5, 0.42, 0.3, 0.26, 0.18, 0.14, 0.1] },
@@ -95,7 +95,7 @@ export const PRESETS = [
     diesel: true, shiftTime: 0.3,
   },
   {
-    id: 'steam', name: 'Steam Express', tag: 'Chugga-chugga choo-choo',
+    id: 'steam', recommendedModes: ['kinderwagen', 'bike'], name: 'Steam Express', tag: 'Chugga-chugga choo-choo',
     cylinders: 2, firingPerRev: 2, idle: 300, redline: 3600, limiter: 3800,
     gears: [2.6, 1.9, 1.45, 1.12, 0.9], finalDrive: 3.2,
     wave: { half: 0, amps: [0.8, 0.5, 0.3, 0.2, 0.12, 0.08] },
@@ -115,6 +115,22 @@ export const STROLLER_SCALE = 13.2;
  * around 20 and 30 km/h and the engine keeps revving hard through the 15-35 km/h range.
  */
 export const SLEDGE_SCALE = 3.6;
+
+/**
+ * Bike mode (normal bicycle, not a motorbike): real cycling speed (km/h) is multiplied by this before
+ * the virtual drivetrain. 35 km/h on a bike -> ~175 km/h virtual. On the Sport gearbox, hard pedalling
+ * upshifts around 13-17 km/h and again around 20-26 km/h, and easy pedalling short-shifts every few km/h,
+ * so city rides and hills keep shifting and revving through the typical 12-28 km/h cycling range.
+ */
+export const BIKE_SCALE = 5.0;
+
+/** Drive modes in selector order. */
+export const DRIVE_MODES = ['comfort', 'sport', 'kinderwagen', 'sledge', 'bike'];
+
+/** True if the preset is recommended for the drive mode (a hint only: every sound works in every mode). */
+export function isRecommended(preset, mode) {
+  return !!preset && Array.isArray(preset.recommendedModes) && preset.recommendedModes.includes(mode);
+}
 
 export function presetById(id) {
   return PRESETS.find((p) => p.id === id) || PRESETS[0];
@@ -375,6 +391,17 @@ export function demoStepSledge(speedKmh, throttle, brake, dt) {
   const v = speedKmh / 3.6;
   const accel = throttle * 3.2 * (1 - Math.min(0.9, v / 14.6)) - brake * 3.6;
   const drag = 0.07 + 0.0030 * v * v + (throttle < 0.02 ? 0.30 : 0);
+  let nv = v + (accel - (v > 0.03 ? drag : 0)) * dt;
+  if (nv < 0) nv = 0;
+  if (throttle < 0.01 && brake < 0.01 && nv < 0.08) nv = 0;
+  return nv * 3.6;
+}
+
+/** Bike demo physics: pedal effort builds speed up to ~35 km/h, low rolling drag when coasting, firm rim-brake stops. */
+export function demoStepBike(speedKmh, throttle, brake, dt) {
+  const v = speedKmh / 3.6;
+  const accel = throttle * 2.4 * (1 - Math.min(0.9, v / 11.5)) - brake * 4.5;
+  const drag = 0.06 + 0.0030 * v * v + (throttle < 0.02 ? 0.22 : 0);
   let nv = v + (accel - (v > 0.03 ? drag : 0)) * dt;
   if (nv < 0) nv = 0;
   if (throttle < 0.01 && brake < 0.01 && nv < 0.08) nv = 0;

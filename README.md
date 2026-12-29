@@ -38,6 +38,21 @@ Each engine has a virtual automatic gearbox with gear ratios, upshifts with a br
 | Sport | Car | car speeds | Holds gears to the redline, louder shift barks and more crackle |
 | Kinderwagen | Pushing a stroller | 0–9 km/h | Real stroller speed × 13.2 on the Comfort gearbox, walking-speed sensor sensitivity, speed shown with one decimal |
 | Sledge 🛷 | Sledging (Schlitteln) | 0–45 km/h | Real sledge speed × 3.6 on the Sport gearbox: full throttle upshifts around 20 and 30 km/h, so the engine keeps revving hard through 15–35 km/h. Sensors are tuned for a phone strapped to the sledge or in a jacket pocket: 0.12 m/s² deadzone (filters sled chatter), downhill pulls of ~0.3–2 m/s² give a punchy load, heel braking / snow drag drops the load at once, accel-only speed is capped at 54 km/h. Demo pedal tops out around 44 km/h. |
+| Bike 🚲 | Riding a normal bicycle (not a motorbike) | 0–35 km/h | Real cycling speed × 5.0 on the Sport gearbox: hard pedalling upshifts around 14–17 km/h and again around 21–26 km/h, easy pedalling short-shifts every few km/h, so city rides and hills keep shifting through 12–28 km/h. Sensors sit between Kinderwagen and Sledge: 0.10 m/s² deadzone filters pedal-stroke bob and cobblestones while accelerations and braking stay responsive, braking drops the load at once, a coasting bike rolls on longer than a sledge, accel-only speed is capped at ~43 km/h. Demo pedal tops out around 35 km/h. |
+
+On phones the five mode buttons form a balanced 3 + 2 grid (Comfort, Sport, Kinderwagen / Sledge, Bike).
+
+### Recommended sounds
+
+The **Sounds** tiles under the drive mode highlight the sounds that fit the selected mode with a gold outline and a **★ Recommended** badge, and the Engine dropdown marks them too. The highlights update as soon as you switch modes. They are only hints: every sound stays selectable in every mode.
+
+| Mode | Recommended sounds |
+|---|---|
+| Comfort | Muscle V8, Flat-Six GT, Italian V12 |
+| Sport | Screaming V10, Turbo Rally I4, Rotary 13B |
+| Kinderwagen | 50cc Mofa, Turbo Tractor, Steam Express |
+| Sledge 🛷 | Muscle V8, Screaming V10, Turbo Rally I4 |
+| Bike 🚲 | Turbo Rally I4, 50cc Mofa, Steam Express |
 
 The selected drive mode is remembered in the browser (`localStorage`).
 

@@ -1,5 +1,5 @@
 // Revline main loop: ties sensors, drivetrain, audio and the HUD together.
-import { PRESETS, presetById, Drivetrain, demoStep, demoStepStroller, demoStepSledge, STROLLER_SCALE, SLEDGE_SCALE, MODES } from './engine.js';
+import { PRESETS, presetById, Drivetrain, demoStep, demoStepStroller, demoStepSledge, demoStepBike, STROLLER_SCALE, SLEDGE_SCALE, BIKE_SCALE, DRIVE_MODES, isRecommended } from './engine.js';
 import { EngineAudio } from './audio.js';
 import { Sensors } from './sensors.js';
 
@@ -41,6 +41,41 @@ for (const p of PRESETS) {
   presetSel.appendChild(o);
 }
 presetSel.value = state.preset.id;
+
+// Sound tiles: every engine is always selectable; the ones recommended for the current drive mode
+// get a highlight and a "★ Recommended" badge, updated live when the drive mode changes.
+const MODE_NAMES = { comfort: 'Comfort', sport: 'Sport', kinderwagen: 'Kinderwagen', sledge: 'Sledge', bike: 'Bike' };
+const soundGrid = $('soundGrid');
+for (const p of PRESETS) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'sound-tile';
+  b.dataset.preset = p.id;
+  const nm = document.createElement('span'); nm.className = 'sound-name'; nm.textContent = p.name;
+  const tg = document.createElement('span'); tg.className = 'sound-tag'; tg.textContent = p.tag;
+  const badge = document.createElement('span'); badge.className = 'rec-badge'; badge.textContent = '★ Recommended';
+  b.append(nm, tg, badge);
+  b.addEventListener('click', () => { if (presetSel.value !== p.id) { presetSel.value = p.id; presetSel.dispatchEvent(new Event('change')); } });
+  soundGrid.appendChild(b);
+}
+function renderSoundRecommendations() {
+  const mode = DRIVE_MODES.includes(state.mode) ? state.mode : 'comfort';
+  soundGrid.querySelectorAll('.sound-tile').forEach((b) => {
+    const p = presetById(b.dataset.preset);
+    const rec = isRecommended(p, mode);
+    const sel = p.id === state.preset.id;
+    b.classList.toggle('recommended', rec);
+    b.classList.toggle('selected', sel);
+    b.setAttribute('aria-pressed', sel ? 'true' : 'false');
+    b.setAttribute('aria-label', p.name + ', ' + p.tag + (rec ? ', recommended for ' + MODE_NAMES[mode] : ''));
+  });
+  [...presetSel.options].forEach((o) => {
+    const p = presetById(o.value);
+    o.textContent = p.name + ' · ' + p.tag + (isRecommended(p, mode) ? ' ★ Recommended' : '');
+  });
+  $('recModeName').textContent = MODE_NAMES[mode];
+  soundGrid.dataset.recMode = mode;
+}
 $('volume').value = Math.round(state.volume * 100);
 
 function setSeg(groupId, attr, value) {
@@ -60,22 +95,28 @@ presetSel.addEventListener('change', () => {
   if (audio.ctx) audio.setPreset(state.preset);
   $('engineName').textContent = state.preset.name;
   tach.staticDirty = true;
+  renderSoundRecommendations();
 });
 $('engineName').textContent = state.preset.name;
 
 const isStroller = () => state.mode === 'kinderwagen';
 const isSledge = () => state.mode === 'sledge';
+const isBike = () => state.mode === 'bike';
 // Speed multiplier from the real vehicle speed onto the virtual car drivetrain (1 = car).
-const modeScale = () => (isStroller() ? STROLLER_SCALE : (isSledge() ? SLEDGE_SCALE : 1));
+const modeScale = () => (isStroller() ? STROLLER_SCALE : isBike() ? BIKE_SCALE : (isSledge() ? SLEDGE_SCALE : 1));
 function applyMode() {
   // Kinderwagen uses the Comfort shift logic on a stroller-scaled speed.
   // Sledge uses the Sport shift logic (holds gears, louder barks and pops) on a sledge-scaled speed.
-  drive.setMode(isStroller() ? 'comfort' : (isSledge() ? 'sport' : state.mode));
+  // Bike uses the Sport shift logic on a bicycle-scaled speed, with the normal (non-sport) sound level.
+  drive.setMode(isStroller() ? 'comfort' : (isSledge() || isBike()) ? 'sport' : state.mode);
   audio.setSport(state.mode === 'sport' || isSledge());
   sensors.stroller = isStroller();
   sensors.sledge = isSledge();
+  sensors.bike = isBike();
   document.body.classList.toggle('kinderwagen', isStroller());
   document.body.classList.toggle('sledge', isSledge());
+  document.body.classList.toggle('bike', isBike());
+  renderSoundRecommendations();
 }
 document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('click', () => {
   const prevScale = modeScale();
@@ -93,7 +134,7 @@ document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('
   store.set('mode', state.mode);
   setSeg('modeSeg', 'mode', state.mode);
 }));
-if (!['comfort', 'sport', 'kinderwagen', 'sledge'].includes(state.mode)) state.mode = 'comfort';
+if (!DRIVE_MODES.includes(state.mode)) state.mode = 'comfort';
 setSeg('modeSeg', 'mode', state.mode);
 applyMode();
 
@@ -433,7 +474,9 @@ function computeInputs(dt) {
     ? demoStepStroller(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt)
     : isSledge()
       ? demoStepSledge(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt)
-      : demoStep(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt, state.preset);
+      : isBike()
+        ? demoStepBike(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt)
+        : demoStep(state.demoSpeed, pedalThr, state.brake ? 1 : 0, dt, state.preset);
 
   if (state.sensor === 'demo') {
     state.speed = state.demoSpeed;
@@ -474,6 +517,7 @@ function frame(now) {
   // Kinderwagen: map real stroller speed (0-9 km/h) onto the virtual car drivetrain.
   // Kinderwagen: map real stroller speed (0-9 km/h) onto the virtual car drivetrain.
   // Sledge: map real sledge speed (0-45 km/h) onto the virtual car drivetrain.
+  // Bike: map real bicycle speed (0-35 km/h) onto the virtual car drivetrain.
   const driveSpeed = state.speed * modeScale();
   const rpm = drive.update(dt, driveSpeed, state.throttle, state.running, longA);
   for (const ev of drive.takeEvents()) {
@@ -500,7 +544,7 @@ function frame(now) {
     const bar = $('gBar');
     if (gp >= 0) { bar.style.left = '50%'; bar.style.width = (gp * 50) + '%'; }
     else { bar.style.left = (50 + gp * 50) + '%'; bar.style.width = (-gp * 50) + '%'; }
-    $('modeLabel').textContent = isStroller() ? 'KINDERWAGEN' : isSledge() ? '🛷 SLEDGE' : (state.mode === 'sport' ? 'SPORT' : 'COMFORT');
+    $('modeLabel').textContent = isStroller() ? 'KINDERWAGEN' : isSledge() ? '🛷 SLEDGE' : isBike() ? '🚲 BIKE' : (state.mode === 'sport' ? 'SPORT' : 'COMFORT');
   }
   requestAnimationFrame(frame);
 }

@@ -25,8 +25,9 @@ const fitInfo = () => page.evaluate(() => {
   return { btns, vw: innerWidth, docW: document.documentElement.scrollWidth };
 });
 const fit = await fitInfo();
-assert.equal(fit.btns.length, 4, 'four drive modes');
-assert.ok(fit.btns.every((b) => Math.abs(b.top - fit.btns[0].top) < 2), 'mode buttons on one row: ' + JSON.stringify(fit.btns));
+assert.equal(fit.btns.length, 5, 'five drive modes');
+if (!mobile) assert.ok(fit.btns.every((b) => Math.abs(b.top - fit.btns[0].top) < 2), 'desktop mode buttons on one row: ' + JSON.stringify(fit.btns));
+else { const rows = new Set(fit.btns.map((b) => b.top)); assert.ok(rows.size <= 2, 'mobile mode buttons in at most two rows: ' + JSON.stringify(fit.btns)); assert.ok(fit.btns.every((b) => b.left >= 0 && b.right <= fit.vw), 'mobile mode buttons inside viewport'); }
 assert.ok(fit.btns.every((b) => b.scroll <= b.client + 1), 'labels not clipped: ' + JSON.stringify(fit.btns));
 assert.ok(fit.docW <= fit.vw, 'no horizontal overflow');
 assert.ok(fit.btns[3].right <= fit.vw, 'Sledge button inside viewport');

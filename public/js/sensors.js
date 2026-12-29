@@ -78,6 +78,22 @@ export function computeSledgeLoad(aLong, speedKmh) {
   return clamp(cruise + Math.pow(drive, 0.7) * (1 - cruise), 0, 1);
 }
 
+/**
+ * Bike: pedalling accelerations of ~0.25-1.8 m/s^2 and downhill pulls map to a lively throttle, steady
+ * cruising keeps a light cadence load, coasting tapers it, and braking (aLong < -0.13) drops the load
+ * to 0 at once for overrun pops and engine braking.
+ */
+export function computeBikeLoad(aLong, speedKmh) {
+  const cruise = speedKmh < 1.2 ? 0 : 0.08 + 0.08 * clamp(speedKmh / 30, 0, 1);
+  if (aLong < -0.13) return 0;
+  if (aLong <= 0.07) {
+    if (aLong < 0) return cruise * (1 + aLong / 0.13);
+    return cruise;
+  }
+  const drive = clamp((aLong - 0.07) / 1.6, 0, 1);
+  return clamp(cruise + Math.pow(drive, 0.7) * (1 - cruise), 0, 1);
+}
+
 export function computeTargetLoad(aLong, speedKmh) {
   const cruise = computeCruiseLoad(speedKmh);
   if (aLong < -0.22) return 0;
@@ -122,6 +138,7 @@ export class Sensors {
     this.accelSpeed = 0;     // km/h accel-only integrated speed
     this.stroller = false;   // Kinderwagen mode: walking-speed sensitivity
     this.sledge = false;     // Sledge mode: 0-45 km/h sled-run sensitivity
+    this.bike = false;       // Bike mode: 0-35 km/h bicycle sensitivity (between Kinderwagen and Sledge)
     this.load = 0;           // 0..1 smoothed engine load (fast attack, fast release)
     this.targetLoad = 0;
 
@@ -213,7 +230,7 @@ export class Sensors {
           reject('frozen');
           return;
         }
-        const noise = this.stroller ? Math.max(0.8, (acc || 10) * 0.12) : (this.sledge ? Math.max(1.5, (acc || 10) * 0.25) : Math.max(3, (acc || 10) * 0.5));
+        const noise = this.stroller ? Math.max(0.8, (acc || 10) * 0.12) : this.bike ? Math.max(1.2, (acc || 10) * 0.2) : (this.sledge ? Math.max(1.5, (acc || 10) * 0.25) : Math.max(3, (acc || 10) * 0.5));
         if (d < noise && this.gpsSpeed < 4) speed = 0;
         else speed = d / dt;
       }
@@ -505,13 +522,15 @@ export class Sensors {
 
     // Deadzone (~0.20 m/s^2) so noise around 0 maps cleanly to 0
     // Sledge: 0.12 m/s^2 keeps push-offs and gravity pulls but ignores sled chatter on bumps.
-    this.longAccel = applyDeadzone(this.filteredLong, this.stroller ? 0.07 : (this.sledge ? 0.12 : 0.20));
+    // Bike: 0.10 m/s^2 (between Kinderwagen 0.07 and Sledge 0.12) ignores pedal-stroke bob and cobblestone buzz.
+    this.longAccel = applyDeadzone(this.filteredLong, this.stroller ? 0.07 : this.bike ? 0.10 : (this.sledge ? 0.12 : 0.20));
 
     // Accel-only velocity integration (used when mode === 'accel' or no GPS lock).
     // Give lively RPM climb through the gears on positive accel and clean downshift sweeps on braking;
     // only bleed gently when coasting near zero accel so decay never fights active acceleration.
     // Stroller pushes are short and gentle: integrate close to true speed (no car-style boost).
     const gain = this.stroller ? 1.0
+      : this.bike ? (this.longAccel > 0 ? 1.15 : 1.3) // steady pedal effort, braking registers promptly
       : this.sledge ? (this.longAccel > 0 ? 1.2 : 1.3) // quick bursts, and braking registers promptly
       : (this.longAccel > 0 ? 1.45 : 1.25);
     let v = this.accelSpeed / 3.6 + this.longAccel * gain * dt;
@@ -519,14 +538,15 @@ export class Sensors {
       // dead-reckoning owns speed in tunnels
     } else if (gpsFresh) {
       v += ((this.gpsSpeed / 3.6) - v) * (1 - Math.exp(-dt / 2.2));
-    } else if (Math.abs(this.longAccel) < (this.stroller ? 0.03 : (this.sledge ? 0.04 : 0.05))) {
+    } else if (Math.abs(this.longAccel) < (this.stroller ? 0.03 : this.bike ? 0.035 : (this.sledge ? 0.04 : 0.05))) {
       // Gentle coasting decay only when neither accelerating nor braking.
       // Sledge: snow drag slows a coasting sled faster than a car rolls.
-      v *= Math.exp(-dt / (this.stroller ? 5.0 : (this.sledge ? 6.0 : 8.0)));
-      const settle = this.stroller ? 0.3 : (this.sledge ? 0.8 : 1.4); // m/s
-      if (v < settle) { v *= Math.exp(-dt / 0.35); if (v < (this.stroller ? 0.04 : (this.sledge ? 0.08 : 0.15))) v = 0; }
+      // Bike: a coasting bicycle rolls on with little drag, longer than a sled but less than a car.
+      v *= Math.exp(-dt / (this.stroller ? 5.0 : this.bike ? 7.0 : (this.sledge ? 6.0 : 8.0)));
+      const settle = this.stroller ? 0.3 : this.bike ? 0.6 : (this.sledge ? 0.8 : 1.4); // m/s
+      if (v < settle) { v *= Math.exp(-dt / 0.35); if (v < (this.stroller ? 0.04 : this.bike ? 0.07 : (this.sledge ? 0.08 : 0.15))) v = 0; }
     }
-    this.accelSpeed = clamp(v, 0, this.stroller ? 3.2 : (this.sledge ? 15 : 70)) * 3.6; // stroller cap ~11.5 km/h, sledge cap 54 km/h
+    this.accelSpeed = clamp(v, 0, this.stroller ? 3.2 : this.bike ? 12 : (this.sledge ? 15 : 70)) * 3.6; // stroller cap ~11.5 km/h, bike cap ~43 km/h, sledge cap 54 km/h
   }
 
   gravityUnit() {
@@ -634,7 +654,7 @@ export class Sensors {
         const tau = blending ? 0.7 : 0.22;
         const alphaS = 1 - Math.exp(-dt / tau);
         speedKmh = this.fusedSpeed + (this.gpsSpeed - this.fusedSpeed) * alphaS;
-        if (this.gpsSpeed < (this.stroller ? 0.5 : (this.sledge ? 0.8 : 1)) && speedKmh < (this.stroller ? 0.5 : (this.sledge ? 0.8 : 1))) speedKmh = 0;
+        if (this.gpsSpeed < (this.stroller ? 0.5 : this.bike ? 0.7 : (this.sledge ? 0.8 : 1)) && speedKmh < (this.stroller ? 0.5 : this.bike ? 0.7 : (this.sledge ? 0.8 : 1))) speedKmh = 0;
         source = blending ? 'GPS re-acquired' : 'GPS';
       } else {
         speedKmh = this.fusedSpeed; // never had GPS yet or waiting: hold, don't slam to 0
@@ -670,10 +690,10 @@ export class Sensors {
           // after a tunnel allow a wider band but still limit sudden jumps
           vFused = clamp(vFused, Math.max(0, vGps - 8), vGps + 8);
         }
-        const stopBelow = this.stroller ? 0.5 : (this.sledge ? 0.9 : 1.5);
-        if (this.gpsSpeed < stopBelow && Math.abs(this.longAccel) < (this.stroller ? 0.1 : (this.sledge ? 0.16 : 0.25))) {
+        const stopBelow = this.stroller ? 0.5 : this.bike ? 0.8 : (this.sledge ? 0.9 : 1.5);
+        if (this.gpsSpeed < stopBelow && Math.abs(this.longAccel) < (this.stroller ? 0.1 : this.bike ? 0.14 : (this.sledge ? 0.16 : 0.25))) {
           vFused *= Math.exp(-dt / 0.15);
-          if (vFused < (this.stroller ? 0.06 : (this.sledge ? 0.1 : 0.2))) vFused = 0;
+          if (vFused < (this.stroller ? 0.06 : this.bike ? 0.09 : (this.sledge ? 0.1 : 0.2))) vFused = 0;
         }
         speedKmh = Math.max(0, vFused * 3.6);
         aLongForLoad = this.longAccel;
@@ -698,6 +718,7 @@ export class Sensors {
     if (this.tunnel) this.drSpeed = speedKmh;
 
     const target = this.stroller ? computeStrollerLoad(aLongForLoad, speedKmh)
+      : this.bike ? computeBikeLoad(aLongForLoad, speedKmh)
       : this.sledge ? computeSledgeLoad(aLongForLoad, speedKmh)
       : computeTargetLoad(aLongForLoad, speedKmh);
     this.targetLoad = target;
@@ -726,7 +747,7 @@ export class Sensors {
 
   /** GPS-derived acceleration deadzone for the active vehicle mode. */
   gpsDeadzone(a) {
-    return applyDeadzone(a, this.stroller ? 0.08 : (this.sledge ? 0.12 : 0.22));
+    return applyDeadzone(a, this.stroller ? 0.08 : this.bike ? 0.10 : (this.sledge ? 0.12 : 0.22));
   }
 
   get gForce() { return this.longAccel / G; }
