@@ -8,11 +8,11 @@ Revline is a static web app with no backend, no accounts and no audio files. Eve
 
 ## Setup & Secrets
 
-Revline needs **no secrets**, no API keys and no bindings other than Static Assets.
+Revline needs **no secrets**, no API keys and no Worker bindings.
 
 | Name | Type | Purpose |
 |---|---|---|
-| `ASSETS` | Static Assets binding | The `public/` folder, served as-is |
+| Static Assets | `assets.directory` = `./public` | The `public/` folder, served as-is (no binding needed for an assets-only Worker) |
 
 GPS and motion sensors only work on HTTPS (or `localhost`).
 
